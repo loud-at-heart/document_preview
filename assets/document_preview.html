@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<!-- Offline preview: docx-preview (DOCX/DOCM), rtf.js (RTF), SheetJS (XLSX/XLSM/XLS/CSV/TSV),
+     pptx-renderer (PPTX/PPTM). No network.
+     Flutter side: DocumentPreview in lib/src/preview.dart -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
+  <style>
+    html, body { margin: 0; background: #F7F8FA; overflow-x: hidden; }
+    /* iOS WebKit enlarges text it thinks is too small; the page is scaled down on
+       purpose, so keep text at its document size, like Android. */
+    html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+    /* Match the PDF preview: grey viewport, shadowed white pages, 12px gaps. */
+    .docx-wrapper { background: #F7F8FA !important; padding: 12px 0 0 !important; }
+    .docx-wrapper > section.docx, #rtf-page {
+      margin: 0 auto 12px !important;
+      border-radius: 3px;
+      box-shadow: 0 2px 6px rgba(23, 20, 41, 0.12) !important;
+    }
+    #rtf-page { background: #fff; width: 816px; box-sizing: border-box; padding: 72px; margin-top: 12px !important; }
+    /* Spreadsheets: one white card per sheet, scrolling sideways instead of shrinking. */
+    .sheet { margin: 12px 16px 0; background: #fff; border-radius: 3px; overflow-x: auto;
+             box-shadow: 0 2px 6px rgba(23, 20, 41, 0.12); font: 12px -apple-system, Roboto, sans-serif; color: #17142A; }
+    .sheet h3 { margin: 0; padding: 8px 10px; font-size: 13px; background: #F1F0F4; position: sticky; left: 0; }
+    .sheet table { border-collapse: collapse; }
+    .sheet td { border: 1px solid #E7E7EA; padding: 3px 6px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+    .sheet tr:first-child td { font-weight: 600; background: #FAFAFB; }
+    .sheet .note { padding: 6px 10px; color: #59566C; }
+    /* Slides: fitted to the width between 16px gutters by pptx-renderer. */
+    #pptx { margin: 12px 16px 0; }
+  </style>
+  <script src="jszip.min.js"></script>
+  <script src="docx-preview.min.js"></script>
+</head>
+<body>
+<div id="container"></div>
+<script>
+  // Width of the preview in CSS px, from Flutter. The WebView's own measure isn't
+  // trusted: mobile Chromium can widen its viewport to fit the overflowing page.
+  let fitWidth = 0;
+
+  // First page/sheet/slide element, for Flutter's thumbnail screenshot.
+  function firstPage() {
+    return document.querySelector('section.docx, #rtf-page, .sheet, #pptx [data-slide-index], #pptx > div > div, #pptx > *');
+  }
+
+  // Called from Flutter with the file as base64; resolves true once rendered.
+  async function renderDocx(base64, width) {
+    fitWidth = width;
+    try {
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const container = document.getElementById('container');
+      const options = {
+        inWrapper: true,
+        // false: break pages where Word last paginated the file. (true also makes
+        // docx-preview start a new page after every section, splitting e.g. a
+        // two-column skills block off onto its own page.)
+        ignoreLastRenderedPageBreak: false,
+        renderHeaders: true,
+        renderFooters: true,
+        useBase64URL: true, // images as data: URLs, no blob/network access needed
+      };
+      const doc = await docx.parseAsync(bytes, options);
+      preferStyleIndents(doc);
+      inheritDocDefaults(doc);
+      container.replaceChildren(...await docx.renderDocument(doc, options));
+      replaceSymbols(container);
+      fitToWidth();
+      return container.querySelector('section.docx') !== null;
+    } catch (e) {
+      console.error('docx render failed', e);
+      return false;
+    }
+  }
+
+  // In Word a paragraph style with no parent (e.g. Heading 1) inherits the document
+  // defaults, not Normal. docx-preview applies Normal to every <p>, so such styles lose
+  // e.g. the default 10pt space after. Copy the defaults they don't override onto them.
+  function inheritDocDefaults(doc) {
+    const styles = doc.stylesPart?.styles ?? [];
+    const defaults = styles.find((s) => !s.id)?.styles?.find((s) => s.target === 'p')?.values;
+    if (!defaults) return;
+    for (const style of styles) {
+      if (style.target !== 'p' || !style.id || style.isDefault || style.basedOn) continue;
+      let paragraph = style.styles.find((s) => s.target === 'p');
+      if (!paragraph) style.styles.push((paragraph = { target: 'p', values: {} }));
+      paragraph.values = { ...defaults, ...paragraph.values };
+    }
+  }
+
+  // A bullet level linked to a paragraph style (e.g. ListParagraph) takes its indent
+  // from that style in Word; docx-preview lets the level's own indent win, which can
+  // push bullets 100pt+ in. Drop the level's indent when its style defines one.
+  function preferStyleIndents(doc) {
+    const indentKeys = ['margin-inline-start', 'margin-left', 'text-indent'];
+    const styles = doc.stylesPart?.styles ?? [];
+    for (const level of doc.numberingPart?.domNumberings ?? []) {
+      const style = level.pStyleName && styles.find((s) => s.id === level.pStyleName);
+      const styleIndents = style?.styles?.some((s) => s.target === 'p' && indentKeys.some((k) => k in s.values));
+      if (styleIndents) indentKeys.forEach((k) => delete level.pStyle[k]);
+    }
+  }
+
+  // Word icon fonts (Symbol, Wingdings, Font Awesome) aren't on phones, so their
+  // private-use characters render as boxes. Swap the common ones for Unicode.
+  // ponytail: covers typical resume icons and bullets; add codes as they show up in logs.
+  const SYMBOL_MAP = {
+    symbol: { 0x2a: '∗', 0x2d: '−', 0xa7: '♣', 0xa8: '♦', 0xa9: '♥', 0xaa: '♠', 0xab: '↔',
+      0xac: '←', 0xad: '↑', 0xae: '→', 0xaf: '↓', 0xb0: '°', 0xb7: '•', 0xd7: '·', 0xde: '⇒', 0xe0: '◊' },
+    wingdings: { 0x28: '☎', 0x29: '✆', 0x2a: '✉', 0x3a: '💻', 0x46: '☞', 0x4a: '☺', 0x6c: '●',
+      0x6e: '■', 0x6f: '□', 0x71: '❑', 0x72: '❒', 0x75: '◆', 0x76: '❖', 0x77: '⬥', 0xa7: '▪',
+      0xa8: '◻', 0xd8: '➢', 0xe8: '➔', 0xf0: '⇨', 0xfb: '✗', 0xfc: '✓', 0xfd: '☒', 0xfe: '☑' },
+    fontawesome: { 0xf003: '✉', 0xf007: '👤', 0xf015: '⌂', 0xf041: '📍', 0xf095: '📞', 0xf098: '📞',
+      0xf0ac: '🌐', 0xf0b1: '💼', 0xf0e0: '✉', 0xf10b: '📱', 0xf19d: '🎓' },
+  };
+
+  function symbolFont(fontFamily) {
+    const f = (fontFamily || '').toLowerCase().replace(/[\s"']/g, '');
+    if (f.includes('wingdings')) return 'wingdings';
+    if (f.includes('fontawesome')) return 'fontawesome';
+    if (f.includes('symbol')) return 'symbol';
+    return null;
+  }
+
+  function mapSymbols(text, fontFamily) {
+    const font = symbolFont(fontFamily);
+    return Array.from(text, (ch) => {
+      const code = ch.codePointAt(0);
+      const isPrivate = code >= 0xe000 && code <= 0xf8ff;
+      if (font) {
+        // Symbol fonts store char c as either c or U+F000 + c.
+        const key = font === 'fontawesome' || code < 0xf000 || code > 0xf0ff ? code : code - 0xf000;
+        const mapped = SYMBOL_MAP[font][key];
+        if (mapped) return mapped;
+      }
+      if (!isPrivate) return ch;
+      console.warn('Unmapped icon U+' + code.toString(16).toUpperCase() + ' in ' + fontFamily);
+      return '•';
+    }).join('');
+  }
+
+  function replaceSymbols(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      // docx-preview's <style> sits in the container; its bullets are handled below.
+      if (node.parentElement.closest('style, script')) continue;
+      const font = getComputedStyle(node.parentElement).fontFamily;
+      if (!symbolFont(font) && !/[-]/.test(node.data)) continue;
+      const mapped = mapSymbols(node.data, font);
+      if (mapped !== node.data) node.data = mapped;
+    }
+    // List bullets are CSS ::before content rules.
+    for (const sheet of document.styleSheets) {
+      for (const rule of sheet.cssRules) {
+        const content = rule.style && rule.style.content;
+        if (!content || !/[-]/.test(content) && !symbolFont(rule.style.fontFamily)) continue;
+        const mapped = mapSymbols(content, rule.style.fontFamily);
+        if (mapped !== content) rule.style.content = mapped;
+      }
+    }
+  }
+
+  // rtf.js is ~2 MB (mostly codepage tables), so it loads only when an RTF is opened.
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = src;
+      script.onload = resolve;
+      script.onerror = reject;
+      document.head.appendChild(script);
+    });
+  }
+
+  async function renderRtf(base64, width) {
+    fitWidth = width;
+    try {
+      for (const src of ['WMFJS.bundle.min.js', 'EMFJS.bundle.min.js', 'RTFJS.bundle.min.js']) {
+        await loadScript(src);
+      }
+      RTFJS.loggingEnabled(false);
+      WMFJS.loggingEnabled(false);
+      EMFJS.loggingEnabled(false);
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const elements = await new RTFJS.Document(bytes.buffer).render();
+      const page = document.createElement('div');
+      page.id = 'rtf-page';
+      page.append(...elements);
+      document.getElementById('container').appendChild(page);
+      replaceSymbols(page);
+      fitToWidth();
+      return elements.length > 0;
+    } catch (e) {
+      console.error('rtf render failed', e);
+      return false;
+    }
+  }
+
+  // Spreadsheets and CSV/TSV via SheetJS (loaded on demand, ~1 MB). Values and merges
+  // only: SheetJS Community Edition doesn't read cell styles.
+  // ponytail: first MAX_ROWS rows per sheet; window rows if huge sheets matter.
+  const MAX_ROWS = 1000;
+  async function renderSheet(base64, width) {
+    fitWidth = width;
+    try {
+      if (!window.XLSX) await loadScript('xlsx.full.min.js');
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const book = XLSX.read(bytes, { type: 'array', sheetRows: MAX_ROWS + 1, cellDates: true, dense: true });
+      const container = document.getElementById('container');
+      for (const name of book.SheetNames) {
+        const sheet = book.Sheets[name];
+        const card = document.createElement('div');
+        card.className = 'sheet';
+        if (book.SheetNames.length > 1) {
+          const title = document.createElement('h3');
+          title.textContent = name;
+          card.appendChild(title);
+        }
+        const html = XLSX.utils.sheet_to_html(sheet, { header: '', footer: '' });
+        const holder = document.createElement('div');
+        holder.innerHTML = html; // SheetJS escapes cell text
+        holder.querySelectorAll('a').forEach((a) => a.removeAttribute('href'));
+        card.appendChild(holder.querySelector('table') ?? document.createElement('table'));
+        const range = sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']);
+        if (range && range.e.r + 1 > MAX_ROWS) {
+          const note = document.createElement('div');
+          note.className = 'note';
+          note.textContent = `Showing the first ${MAX_ROWS} of ${range.e.r + 1} rows.`;
+          card.appendChild(note);
+        }
+        container.appendChild(card);
+      }
+      document.body.style.overflowX = 'hidden';
+      return container.querySelector('.sheet td') !== null;
+    } catch (e) {
+      console.error('sheet render failed', e);
+      return false;
+    }
+  }
+
+  // PPTX/PPTM via pptx-renderer (loaded on demand, ~1.4 MB), slides fitted to the width.
+  async function renderPptx(base64, width) {
+    fitWidth = width;
+    try {
+      if (!window.PptxRenderer) await loadScript('pptx-renderer.min.js');
+      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const host = document.createElement('div');
+      host.id = 'pptx';
+      host.style.width = (width - 32) + 'px';
+      document.getElementById('container').appendChild(host);
+      const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = PptxRenderer;
+      const viewer = await PptxViewer.open(bytes, host, {
+        renderMode: 'list',
+        listOptions: { windowed: true, initialSlides: 3, batchSize: 3 },
+        lazyMedia: true,
+        zipLimits: RECOMMENDED_ZIP_LIMITS,
+        fitMode: 'contain',
+        width: width - 32,
+        externalMedia: 'block', // offline: never fetch linked media
+        pdfjs: false,
+      });
+      return viewer.slideCount > 0;
+    } catch (e) {
+      console.error('pptx render failed', e);
+      return false;
+    }
+  }
+
+  // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
+  // size changes in case the WebView is still 0px wide when the render finishes.
+  function fitToWidth() {
+    const page = document.querySelector('section.docx, #rtf-page');
+    const width = fitWidth || document.documentElement.clientWidth;
+    if (!page || width <= 0 || page.offsetWidth <= 0) return;
+    document.getElementById('container').style.zoom = Math.min(1, (width - 32) / page.offsetWidth);
+  }
+  new ResizeObserver(fitToWidth).observe(document.documentElement);
+
+  // Double tap -> Flutter zooms the WebView natively (see _webDoubleTap).
+  let lastTap = null;
+  document.addEventListener('touchend', (e) => {
+    if (e.touches.length || e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const now = Date.now();
+    if (lastTap && now - lastTap.time < 300 &&
+        Math.hypot(t.pageX - lastTap.x, t.pageY - lastTap.y) < 30) {
+      lastTap = null;
+      e.preventDefault();
+      window.flutter_inappwebview?.callHandler('doubleTap', t.pageX, t.pageY);
+    } else {
+      lastTap = { time: now, x: t.pageX, y: t.pageY };
+    }
+  }, { passive: false });
+</script>
+</body>
+</html>

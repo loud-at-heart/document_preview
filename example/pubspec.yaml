@@ -1,0 +1,28 @@
+name: document_preview_example
+description: "Demonstrates how to use the document_preview plugin."
+publish_to: 'none'
+
+environment:
+  sdk: ^3.10.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  document_preview:
+    path: ../
+  # AGP 9 needs the 6.2 beta (6.1.x uses the removed proguard-android.txt).
+  flutter_inappwebview: ^6.2.0-beta.3
+  material_ui: ^1.0.0
+  path_provider: ^2.1.0
+
+dev_dependencies:
+  integration_test:
+    sdk: flutter
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/

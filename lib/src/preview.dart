@@ -1,0 +1,609 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import 'renderer.dart';
+import 'text.dart';
+
+// Default look; also baked into assets/document_preview.html (#F7F8FA, shadow colour).
+const _background = Color(0xFFF7F8FA);
+const _thumbnailBackground = Color(0xFFD2D1D6);
+const _ink = Color(0xFF17142A);
+const _inkSecondary = Color(0xFF59566C);
+const _scrollThumb = Color(0xFFA5A3AE);
+const _scrollTrack = Color(0xFFE7E7EA);
+const _doubleTapZoom = 2.5;
+
+/// First-page thumbnail of a document (PDF natively; DOCX, RTF, XLSX, XLS, CSV and
+/// PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS). Shows
+/// [fallback] while loading and whenever no thumbnail can be made (DOC/PPT on
+/// Android, load or render failure). Key it by file
+/// so it reloads on change.
+class DocumentThumbnail extends StatefulWidget {
+  const DocumentThumbnail({
+    super.key,
+    required this.load,
+    required this.fallback,
+    this.size = const Size(66, 90),
+    this.spacing = 12,
+  });
+
+  /// Called once to get the local file.
+  final Future<File?> Function() load;
+
+  final Widget fallback;
+
+  /// Logical size of the thumbnail.
+  final Size size;
+
+  /// Gap after the thumbnail, so the fallback keeps its own spacing.
+  final double spacing;
+
+  @override
+  State<DocumentThumbnail> createState() => _DocumentThumbnailState();
+}
+
+class _DocumentThumbnailState extends State<DocumentThumbnail> {
+  Uint8List? _page;
+
+  @override
+  void initState() {
+    super.initState();
+    _render();
+  }
+
+  Future<void> _render() async {
+    final File? file;
+    try {
+      file = await widget.load();
+    } catch (e) {
+      return logPreview('Thumbnail: could not load file: $e'); // keeps the fallback
+    }
+    if (!mounted || file == null) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final width = (widget.size.width * dpr).round();
+    final rendered = await DocumentRenderer.renderPdf(file, width: width, maxPages: 1);
+    final page =
+        rendered?.pages.first ??
+        await DocumentRenderer.snapshotDocument(file) ??
+        await DocumentRenderer.quickLookThumbnail(file, size: widget.size * dpr);
+    if (mounted && page != null) setState(() => _page = page);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final page = _page;
+    if (page == null) return widget.fallback;
+    return Padding(
+      padding: EdgeInsetsDirectional.only(end: widget.spacing),
+      child: Container(
+        width: widget.size.width,
+        height: widget.size.height,
+        padding: const EdgeInsets.all(3),
+        decoration: BoxDecoration(
+          color: _thumbnailBackground,
+          borderRadius: BorderRadius.circular(2),
+        ),
+        child: Image.memory(page, fit: BoxFit.cover, alignment: Alignment.topCenter),
+      ),
+    );
+  }
+}
+
+/// 1-based page whose area sits under the middle of the viewport, for the
+/// "Page x of y" badge. Clamped, so iOS bounce overscroll (negative or past-the-end
+/// offsets) can't yield page 0 or n+1.
+// ponytail: assumes equal-height pages (true for almost every document).
+int currentDocumentPage({
+  required double offset,
+  required double viewport,
+  required double contentExtent,
+  required int pageCount,
+  required double padding,
+  required double gap,
+}) {
+  // contentExtent = 2*padding + n*pageHeight + (n-1)*gap
+  final stride = (contentExtent - 2 * padding + gap) / pageCount; // pageHeight + gap
+  if (stride <= 0) return 1;
+  final page = ((offset + viewport / 2 - padding) / stride).floor() + 1;
+  return page.clamp(1, pageCount);
+}
+
+/// Scrollable preview of a local document, with loading, loaded and
+/// "Preview not available" states.
+///
+/// | Format | Rendered by |
+/// |---|---|
+/// | PDF | OS renderer ([DocumentRenderer]), pages in a Flutter ListView |
+/// | DOCX/DOCM, RTF | docx-preview / rtf.js in a WebView; text fallback |
+/// | XLSX/XLSM, XLS, CSV/TSV | SheetJS in a WebView (values and merges, no styles) |
+/// | PPTX/PPTM | pptx-renderer in a WebView |
+/// | DOC, PPT | iOS: WKWebView (native Office rendering). Android: text only |
+class DocumentPreview extends StatefulWidget {
+  const DocumentPreview({
+    super.key,
+    required this.file,
+    this.onLoadingDone,
+    this.accentColor = const Color(0xFF6E00BE),
+    this.loadingTitle = 'Generating preview...',
+    this.loadingMessage = 'This usually takes a few seconds.',
+    this.unavailableTitle = 'Preview not available',
+    this.unavailableMessage = "We can't show a preview of this file.",
+    this.unavailableIcon,
+    this.textOnlyLabel = 'Text-only preview: formatting and images are not shown.',
+  });
+
+  /// Resolves to the file to preview; null shows "Preview not available".
+  /// Create it once (e.g. in initState), not in build.
+  final Future<File?> file;
+
+  /// Called once the preview has either loaded or turned out unavailable.
+  final VoidCallback? onLoadingDone;
+
+  /// Colour of the loading spinner.
+  final Color accentColor;
+
+  final String loadingTitle;
+  final String loadingMessage;
+  final String unavailableTitle;
+  final String unavailableMessage;
+
+  /// Icon of the unavailable state; a document icon in a white circle by default.
+  final Widget? unavailableIcon;
+
+  /// Note above the text-only fallback (legacy DOC/PPT on Android, failed renders).
+  final String textOnlyLabel;
+
+  @override
+  State<DocumentPreview> createState() => _DocumentPreviewState();
+}
+
+enum _PreviewStatus { loading, loaded, unavailable }
+
+class _DocumentPreviewState extends State<DocumentPreview> {
+  static const _pagePadding = EdgeInsets.symmetric(horizontal: 40, vertical: 12);
+  static const _pageGap = 12.0;
+  static const _pageShadow = [
+    BoxShadow(color: Color(0x1F17142A), offset: Offset(0, 2), blurRadius: 6),
+  ];
+
+  final _scrollController = ScrollController();
+  _PreviewStatus _status = _PreviewStatus.loading;
+  ({File file, Uint8List bytes})? _webViewFile; // DOC/PPT for iOS WKWebView
+  List<DocumentParagraph> _paragraphs = const [];
+  ({Uint8List bytes, String render})? _webDocument; // for the bundled JS renderers
+  bool _webRenderStarted = false;
+  List<Uint8List> _pages = const [];
+  int _pageCount = 0;
+  int _currentPage = 1;
+
+  @override
+  void initState() {
+    super.initState();
+    _scrollController.addListener(_updateCurrentPage);
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      await _loadPreview();
+    } catch (e) {
+      // e.g. the file vanished; never leave the preview spinning.
+      logPreview('Preview failed: $e');
+      _setStatus(_PreviewStatus.unavailable);
+    }
+  }
+
+  Future<void> _loadPreview() async {
+    final file = await widget.file;
+    if (!mounted) return;
+    if (file == null) return _setStatus(_PreviewStatus.unavailable);
+
+    final width = MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context);
+    final rendered = await DocumentRenderer.renderPdf(file, width: width.round());
+    if (!mounted) return;
+    if (rendered == null) {
+      // Everything but PDF: the bundled JS renderers in a WebView, same look on both
+      // platforms. Legacy DOC/PPT have no JS renderer: iOS's WKWebView opens them
+      // natively, Android shows their text. WebViews stay loading until they report.
+      final bytes = await file.readAsBytes();
+      if (!mounted) return;
+      final type = await compute(_detect, (bytes, file.path));
+      if (!mounted) return;
+      final render = webRenderer(type);
+      if (render != null) return setState(() => _webDocument = (bytes: bytes, render: render));
+      if (type == DocumentType.doc || type == DocumentType.ppt) {
+        if (Platform.isIOS) return setState(() => _webViewFile = (file: file, bytes: bytes));
+        return _showText(bytes);
+      }
+      return _setStatus(_PreviewStatus.unavailable);
+    }
+    _pages = rendered.pages;
+    _pageCount = rendered.pageCount;
+    _setStatus(_PreviewStatus.loaded);
+  }
+
+  /// Text-only view: legacy DOC/PPT on Android, and documents a renderer failed on.
+  Future<void> _showText(Uint8List bytes) async {
+    final paragraphs = await compute(parseDocumentText, bytes);
+    if (!mounted) return;
+    if (paragraphs == null) return _setStatus(_PreviewStatus.unavailable);
+    _paragraphs = paragraphs;
+    _setStatus(_PreviewStatus.loaded);
+  }
+
+  void _setStatus(_PreviewStatus status) {
+    // Leaves `loading` once: WebView can fire onLoadStop after onReceivedError.
+    if (!mounted || _status != _PreviewStatus.loading) return;
+    setState(() => _status = status);
+    widget.onLoadingDone?.call();
+  }
+
+  void _updateCurrentPage() {
+    final position = _scrollController.position;
+    if (_pages.isEmpty || !position.hasContentDimensions) return;
+    final page = currentDocumentPage(
+      offset: position.pixels,
+      viewport: position.viewportDimension,
+      contentExtent: position.maxScrollExtent + position.viewportDimension,
+      pageCount: _pages.length,
+      padding: _pagePadding.vertical / 2,
+      gap: _pageGap,
+    );
+    if (page != _currentPage) setState(() => _currentPage = page);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: ColoredBox(
+        color: _background,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (_webViewFile != null &&
+                _paragraphs.isEmpty &&
+                _status != _PreviewStatus.unavailable)
+              _buildWebView(),
+            if (_webDocument != null &&
+                _paragraphs.isEmpty &&
+                _status != _PreviewStatus.unavailable)
+              _buildDocumentWebView(),
+            if (_status == _PreviewStatus.loaded && _paragraphs.isNotEmpty) _buildTextPage(),
+            if (_status == _PreviewStatus.loaded && _pages.isNotEmpty) ...[
+              _buildPages(),
+              Positioned(
+                top: 10,
+                right: 12,
+                child: _PageIndicator('Page $_currentPage of $_pageCount'),
+              ),
+            ],
+            if (_status == _PreviewStatus.loading)
+              _PreviewMessage(
+                icon: CircularProgressIndicator(
+                  color: widget.accentColor,
+                  backgroundColor: widget.accentColor.withValues(alpha: 0.12),
+                  strokeWidth: 3,
+                ),
+                title: widget.loadingTitle,
+                subtitle: widget.loadingMessage,
+              ),
+            if (_status == _PreviewStatus.unavailable)
+              _PreviewMessage(
+                icon:
+                    widget.unavailableIcon ??
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
+                      child: const Icon(Icons.description_outlined, size: 32, color: _inkSecondary),
+                    ),
+                title: widget.unavailableTitle,
+                subtitle: widget.unavailableMessage,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWebView() {
+    final (:file, :bytes) = _webViewFile!;
+    return InAppWebView(
+      initialUrlRequest: URLRequest(url: WebUri.uri(file.uri)),
+      initialSettings: InAppWebViewSettings(
+        allowingReadAccessTo: WebUri.uri(file.parent.uri),
+        transparentBackground: true,
+        useShouldOverrideUrlLoading: true,
+      ),
+      shouldOverrideUrlLoading: _openLinksExternally,
+      // Claim drags so an enclosing bottom sheet doesn't swallow the scroll.
+      gestureRecognizers: const {Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new)},
+      onLoadStop: (_, _) => _setStatus(_PreviewStatus.loaded),
+      onReceivedError: (_, request, _) {
+        if (request.isForMainFrame ?? true) _showText(bytes);
+      },
+    );
+  }
+
+  /// Links tapped in the document open in the system browser/app; the WebView only
+  /// ever loads the local preview itself (file:, in-page #anchors, data:/blob: images).
+  Future<NavigationActionPolicy> _openLinksExternally(
+    InAppWebViewController _,
+    NavigationAction action,
+  ) async {
+    final url = action.request.url;
+    if (url == null || const {'file', 'about', 'data', 'blob'}.contains(url.scheme)) {
+      return NavigationActionPolicy.ALLOW;
+    }
+    final launched = await launchUrl(
+      url,
+      mode: LaunchMode.externalApplication,
+    ).catchError((_) => false);
+    if (!launched) logPreview('No app to open $url');
+    return NavigationActionPolicy.CANCEL;
+  }
+
+  /// Rendered offline by the bundled scripts (assets/document_preview.html).
+  /// DOCX/RTF fall back to the text reader if they fail.
+  Widget _buildDocumentWebView() {
+    return InAppWebView(
+      initialFile: documentPreviewHtml,
+      initialSettings: InAppWebViewSettings(
+        transparentBackground: true,
+        useShouldOverrideUrlLoading: true,
+      ),
+      shouldOverrideUrlLoading: _openLinksExternally,
+      // Claim drags so an enclosing bottom sheet doesn't swallow the scroll.
+      gestureRecognizers: const {Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new)},
+      // Surfaces unmapped icon codes and render errors from the page.
+      onConsoleMessage: (_, message) => logPreview('JS: ${message.message}'),
+      onWebViewCreated: (controller) => controller.addJavaScriptHandler(
+        handlerName: 'doubleTap',
+        callback: (args) => _webDoubleTap(controller, args),
+      ),
+      onLoadStop: (controller, _) async {
+        final document = _webDocument;
+        if (_webRenderStarted || document == null) return; // onLoadStop can fire twice
+        _webRenderStarted = true;
+        final result = await controller
+            .callAsyncJavaScript(
+              functionBody: 'return await ${document.render}(b64, width);',
+              arguments: {'b64': base64Encode(document.bytes), 'width': context.size?.width ?? 0},
+            )
+            .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e'));
+        if (result?.value == true) return _setStatus(_PreviewStatus.loaded);
+        logPreview('${document.render} failed: ${result?.error}');
+        await _showText(document.bytes);
+      },
+    );
+  }
+
+  /// Mobile WebKit/Chromium drop native double-tap zoom on width=device-width pages,
+  /// so the page reports the tap (document CSS px) and the WebView zooms natively:
+  /// zoomed in -> back to fit, at fit -> [_doubleTapZoom]x centred on the tap.
+  // ponytail: Android scroll maths (px = css * zoom * dpr) unverified on a device.
+  Future<void> _webDoubleTap(InAppWebViewController controller, List<dynamic> args) async {
+    final scale = await controller.getZoomScale() ?? 1;
+    if (scale > 1.05) return controller.zoomBy(zoomFactor: 1 / scale);
+    await controller.zoomBy(zoomFactor: _doubleTapZoom);
+    if (!mounted) return;
+    final size = context.size ?? Size.zero;
+    final s = scale * _doubleTapZoom;
+    final unit = Platform.isAndroid ? MediaQuery.devicePixelRatioOf(context) : 1.0;
+    if (Platform.isAndroid) await Future<void>.delayed(const Duration(milliseconds: 300));
+    await controller.scrollTo(
+      x: (((args[0] as num) * s - size.width / 2) * unit).round().clamp(0, 1 << 30),
+      y: (((args[1] as num) * s - size.height / 2) * unit).round().clamp(0, 1 << 30),
+    );
+  }
+
+  /// DOCX/RTF text on a single white page card, styled like the rendered PDF pages.
+  Widget _buildTextPage() {
+    const base = TextStyle(color: _ink, fontSize: 12, height: 1.4);
+    return Scrollbar(
+      child: _Zoomable(
+        SingleChildScrollView(
+          padding: _pagePadding.copyWith(left: 16, right: 16),
+          child: Container(
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(3),
+              boxShadow: _pageShadow,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    widget.textOnlyLabel,
+                    style: base.copyWith(
+                      color: _inkSecondary,
+                      fontSize: 11,
+                      fontStyle: FontStyle.italic,
+                    ),
+                  ),
+                ),
+                for (final p in _paragraphs)
+                  Padding(
+                    padding: EdgeInsets.only(top: p.heading ? 10 : 2, bottom: 2),
+                    child: Text.rich(
+                      TextSpan(
+                        style: p.heading
+                            ? base.copyWith(fontSize: 14, fontWeight: FontWeight.bold)
+                            : base,
+                        children: [
+                          if (p.bullet) const TextSpan(text: '•  '),
+                          for (final (text, bold) in p.runs)
+                            TextSpan(
+                              text: text,
+                              style: bold ? const TextStyle(fontWeight: FontWeight.bold) : null,
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPages() {
+    return RawScrollbar(
+      controller: _scrollController,
+      thumbVisibility: true,
+      trackVisibility: true,
+      thickness: 3,
+      radius: const Radius.circular(2),
+      thumbColor: _scrollThumb,
+      trackColor: _scrollTrack,
+      trackBorderColor: Colors.transparent,
+      padding: const EdgeInsets.fromLTRB(0, 10, 4, 10),
+      child: _Zoomable(
+        ListView.separated(
+          controller: _scrollController,
+          padding: _pagePadding,
+          itemCount: _pages.length,
+          separatorBuilder: (_, _) => const SizedBox(height: _pageGap),
+          itemBuilder: (_, index) => DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(3),
+              boxShadow: _pageShadow,
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(3),
+              child: Image.memory(_pages[index], fit: BoxFit.fitWidth, gaplessPlayback: true),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PageIndicator extends StatelessWidget {
+  const _PageIndicator(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: _ink.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Text(
+        text.toUpperCase(),
+        style: const TextStyle(color: Colors.white, fontSize: 10, height: 1.4, letterSpacing: 0.4),
+      ),
+    );
+  }
+}
+
+class _PreviewMessage extends StatelessWidget {
+  const _PreviewMessage({required this.icon, required this.title, required this.subtitle});
+
+  final Widget icon;
+  final String title;
+  final String subtitle;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          icon,
+          const SizedBox(height: 8),
+          Text(
+            title,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              color: _ink,
+              fontWeight: FontWeight.bold,
+              fontSize: 16,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            subtitle,
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _inkSecondary, fontSize: 12, height: 1.33),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// Top level: a closure in the State would capture `this` (and widget.file, a
+// Future), which can't cross the isolate boundary.
+DocumentType? _detect((Uint8List, String) args) => detectDocumentType(args.$1, fileName: args.$2);
+
+// Pinch and double-tap zoom for the Flutter-drawn previews (PDF pages, text page);
+// the list keeps vertical scrolling, the viewer pans sideways once zoomed.
+class _Zoomable extends StatefulWidget {
+  const _Zoomable(this.child);
+
+  final Widget child;
+
+  @override
+  State<_Zoomable> createState() => _ZoomableState();
+}
+
+class _ZoomableState extends State<_Zoomable> {
+  final _transform = TransformationController();
+  var _tap = Offset.zero;
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  /// Zoomed in: back to fit. At fit: [_doubleTapZoom]x around the tapped point.
+  void _toggle() {
+    _transform.value = _transform.value.getMaxScaleOnAxis() > 1.01
+        ? Matrix4.identity()
+        : (Matrix4.identity()
+            ..translateByDouble(
+              -_tap.dx * (_doubleTapZoom - 1),
+              -_tap.dy * (_doubleTapZoom - 1),
+              0,
+              1,
+            )
+            ..scaleByDouble(_doubleTapZoom, _doubleTapZoom, 1, 1));
+  }
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+    onDoubleTapDown: (d) => _tap = d.localPosition,
+    onDoubleTap: _toggle,
+    child: InteractiveViewer(
+      transformationController: _transform,
+      maxScale: 5,
+      child: widget.child,
+    ),
+  );
+}

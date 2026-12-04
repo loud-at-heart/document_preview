@@ -1,0 +1,41 @@
+name: document_preview
+description: "Offline document preview and thumbnails: PDF, Word, Excel, CSV, PowerPoint and RTF, rendered on device with no server or internet."
+version: 0.1.0
+repository: https://github.com/loud-at-heart/document_preview
+issue_tracker: https://github.com/loud-at-heart/document_preview/issues
+topics:
+  - pdf
+  - docx
+  - document-viewer
+  - office
+  - preview
+
+environment:
+  sdk: ^3.12.0
+  flutter: '>=3.44.0' # material_ui 1.0.0's minimum
+
+dependencies:
+  flutter:
+    sdk: flutter
+  archive: ^4.0.0
+  flutter_inappwebview: ^6.1.5
+  material_ui: ^1.0.0
+  url_launcher: ^6.3.0
+  xml: '>=6.5.0 <8.0.0'
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: dev.document_preview.document_preview
+        pluginClass: DocumentPreviewPlugin
+      ios:
+        pluginClass: DocumentPreviewPlugin
+
+  assets:
+    - assets/
