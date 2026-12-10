@@ -6,6 +6,8 @@
   scroll; rows far off screen leave the page, so long sheets stay fast.
 * Spreadsheet cells show their full text on one line and the sheet scrolls sideways
   (was cut off at 320px). New `DocumentPreview.wrapSheetText` wraps it at 320px instead.
+* Columns widen when rows further down have longer text than the first rows, so later
+  cells never spill over or get cut off.
 * Two quick swipes no longer zoom the page as if double-tapped.
 * `DocumentRenderer.renderPdf` takes `firstPage`, no longer caps `maxPages` at 10, and
   returns each page's `aspectRatios`.
