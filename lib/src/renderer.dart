@@ -29,10 +29,14 @@ abstract final class DocumentRenderer {
   static const _channel = MethodChannel('document_preview');
 
   /// Null when [file] isn't a PDF or can't be rendered (corrupt, password protected...).
-  /// [width] is in pixels; at most [maxPages] (capped at 10) are rendered.
-  static Future<({List<Uint8List> pages, int pageCount})?> renderPdf(
+  /// Renders up to [maxPages] pages from the 0-based [firstPage], [width] pixels wide.
+  /// [aspectRatios] are height / width of the returned pages; [pageCount] is the
+  /// whole document's. Every page is held as a JPEG, so page through long documents
+  /// in batches rather than asking for all of them at once.
+  static Future<({List<Uint8List> pages, List<double> aspectRatios, int pageCount})?> renderPdf(
     File file, {
     required int width,
+    int firstPage = 0,
     int maxPages = 10,
   }) async {
     if (!await _isPdf(file)) {
@@ -43,6 +47,7 @@ abstract final class DocumentRenderer {
       final result = await _channel.invokeMapMethod<String, dynamic>('renderPdf', {
         'path': file.path,
         'width': width,
+        'firstPage': firstPage,
         'maxPages': maxPages,
       });
       final pages = (result?['pages'] as List?)?.cast<Uint8List>() ?? const <Uint8List>[];
@@ -50,7 +55,12 @@ abstract final class DocumentRenderer {
         logPreview('Render returned no pages for ${file.path}');
         return null;
       }
-      return (pages: pages, pageCount: result?['pageCount'] as int? ?? pages.length);
+      final ratios = (result?['aspectRatios'] as List?)?.cast<num>() ?? const <num>[];
+      return (
+        pages: pages,
+        aspectRatios: [for (final r in ratios) r.toDouble()],
+        pageCount: result?['pageCount'] as int? ?? firstPage + pages.length,
+      );
     } on PlatformException catch (e) {
       logPreview('Render failed: $e');
       return null;

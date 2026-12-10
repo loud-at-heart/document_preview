@@ -46,7 +46,6 @@ Pinch or double-tap to zoom. Links tapped inside a document open in the system b
 
 ## Limits
 
-- At most 10 PDF pages are rendered, and the first 1000 rows of each sheet.
 - Spreadsheets show values only: no cell colours, borders, charts or formulas'
   formatting (SheetJS Community Edition doesn't read styles).
 - Legacy `.doc`/`.ppt` on Android are text only, marked as such in the preview.

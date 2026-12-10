@@ -69,14 +69,29 @@ class _PreviewScreen extends StatefulWidget {
 
 class _PreviewScreenState extends State<_PreviewScreen> {
   late final Future<File?> _file = _sampleFile(widget.name);
+  bool _wrap = false;
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.name)),
+      appBar: AppBar(
+        title: Text(widget.name),
+        actions: [
+          // wrapSheetText is read once, so the key reloads the preview on toggle.
+          IconButton(
+            tooltip: _wrap ? 'One line per cell' : 'Wrap cell text',
+            icon: Icon(_wrap ? Icons.wrap_text : Icons.short_text),
+            onPressed: () => setState(() => _wrap = !_wrap),
+          ),
+        ],
+      ),
       body: Padding(
         padding: const EdgeInsets.all(16),
-        child: DocumentPreview(file: _file),
+        child: DocumentPreview(
+          key: ValueKey(_wrap),
+          file: _file,
+          wrapSheetText: _wrap,
+        ),
       ),
     );
   }

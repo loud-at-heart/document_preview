@@ -23,6 +23,13 @@ void main() {
     );
     expect(rendered, isNotNull);
     expect(rendered!.pages, isNotEmpty);
+    expect(rendered.aspectRatios, hasLength(rendered.pages.length));
+    final last = await DocumentRenderer.renderPdf(
+      await _sample('sample.pdf'),
+      width: 300,
+      firstPage: rendered.pageCount - 1,
+    );
+    expect(last!.pages, hasLength(1));
   });
 
   for (final name in [

@@ -23,10 +23,14 @@
     .sheet { margin: 12px 16px 0; background: #fff; border-radius: 3px; overflow-x: auto;
              box-shadow: 0 2px 6px rgba(23, 20, 41, 0.12); font: 12px -apple-system, Roboto, sans-serif; color: #17142A; }
     .sheet h3 { margin: 0; padding: 8px 10px; font-size: 13px; background: #F1F0F4; position: sticky; left: 0; }
-    .sheet table { border-collapse: collapse; }
-    .sheet td { border: 1px solid #E7E7EA; padding: 3px 6px; white-space: nowrap; max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
-    .sheet tr:first-child td { font-weight: 600; background: #FAFAFB; }
-    .sheet .note { padding: 6px 10px; color: #59566C; }
+    /* Natural width (sideways scroll) rather than squeezing columns to the phone. */
+    .sheet table { border-collapse: collapse; width: max-content; }
+    .sheet table.fixed { table-layout: fixed; }
+    /* Full cell text on one line (the sheet scrolls sideways), or wrapped at 320px
+       with body.wrap-cells (DocumentPreview.wrapSheetText). */
+    .sheet td { border: 1px solid #E7E7EA; padding: 3px 6px; white-space: pre; min-width: 24px; vertical-align: top; }
+    .wrap-cells .sheet td { white-space: pre-wrap; max-width: 320px; overflow-wrap: anywhere; }
+    .sheet tr.head td { font-weight: 600; background: #FAFAFB; }
     /* Slides: fitted to the width between 16px gutters by pptx-renderer. */
     #pptx { margin: 12px 16px 0; }
   </style>
@@ -45,11 +49,19 @@
     return document.querySelector('section.docx, #rtf-page, .sheet, #pptx [data-slide-index], #pptx > div > div, #pptx > *');
   }
 
+  // atob + a plain loop: Uint8Array.from(str, fn) is several times slower on big files.
+  function decodeBase64(base64) {
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
   // Called from Flutter with the file as base64; resolves true once rendered.
   async function renderDocx(base64, width) {
     fitWidth = width;
     try {
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const bytes = decodeBase64(base64);
       const container = document.getElementById('container');
       const options = {
         inWrapper: true,
@@ -181,7 +193,7 @@
       RTFJS.loggingEnabled(false);
       WMFJS.loggingEnabled(false);
       EMFJS.loggingEnabled(false);
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const bytes = decodeBase64(base64);
       const elements = await new RTFJS.Document(bytes.buffer).render();
       const page = document.createElement('div');
       page.id = 'rtf-page';
@@ -197,16 +209,112 @@
   }
 
   // Spreadsheets and CSV/TSV via SheetJS (loaded on demand, ~1 MB). Values and merges
-  // only: SheetJS Community Edition doesn't read cell styles.
-  // ponytail: first MAX_ROWS rows per sheet; window rows if huge sheets matter.
-  const MAX_ROWS = 1000;
+  // only: SheetJS Community Edition doesn't read cell styles. Every row and column is
+  // shown. The first CHUNK_ROWS rows of each sheet are parsed and drawn first; the full
+  // parse runs once they're on screen. Rows are then added a chunk at a time as a
+  // sheet's end nears the viewport, each chunk its own table pinned to shared column
+  // widths (see appendRows). Chunks more than ~3 screens away are swapped for empty
+  // blocks of the same height and redrawn on return, so the page stays small.
+  // ponytail: a merge crossing a chunk boundary is cut there.
+  const CHUNK_ROWS = 200;
+
+  // Rows [from, from + CHUNK_ROWS) of the sheet as a table, pinned to the sheet's
+  // column widths when known.
+  function chunkTable(state, from) {
+    const { sheet, range } = state;
+    const to = Math.min(from + CHUNK_ROWS - 1, range.e.r);
+    const ref = sheet['!ref'];
+    sheet['!ref'] = XLSX.utils.encode_range({ s: { r: from, c: range.s.c }, e: { r: to, c: range.e.c } });
+    const holder = document.createElement('div');
+    holder.innerHTML = XLSX.utils.sheet_to_html(sheet, { header: '', footer: '' }); // escapes cell text
+    sheet['!ref'] = ref;
+    holder.querySelectorAll('a').forEach((a) => a.removeAttribute('href'));
+    const table = holder.querySelector('table') ?? document.createElement('table');
+    if (from === range.s.r) table.rows[0]?.classList.add('head');
+    if (state.widths?.length) pinColumns(table, state.widths);
+    table.chunk = { state, from };
+    return table;
+  }
+
+  function pinColumns(table, widths) {
+    const group = document.createElement('colgroup');
+    for (const width of widths) group.appendChild(document.createElement('col')).width = width;
+    table.querySelector('colgroup')?.remove();
+    table.prepend(group);
+    table.className = 'fixed';
+    table.style.width = widths.reduce((sum, w) => sum + w, 0) + 'px';
+  }
+
+  // Adds the sheet's next chunk above its end marker. The chunk is laid out at its
+  // natural width first: a column whose text is longer than in earlier chunks widens,
+  // on every chunk on the page (blanks redraw with the new widths). Widths only grow.
+  function appendRows(state) {
+    const saved = state.widths;
+    state.widths = null;
+    const table = chunkTable(state, state.next);
+    state.widths = saved;
+    state.card.insertBefore(table, state.end);
+    const natural = measureColumns(table, state.range.e.c - state.range.s.c + 1);
+    if (natural.length) {
+      const old = state.widths ?? [];
+      const grew = natural.some((w, i) => !(w <= old[i]));
+      state.widths = natural.map((w, i) => Math.max(w, old[i] ?? 0));
+      if (grew) state.card.querySelectorAll('table').forEach((t) => pinColumns(t, state.widths));
+      else pinColumns(table, state.widths);
+    } else if (state.widths) {
+      pinColumns(table, state.widths); // merges in every row: keep the known widths
+    }
+    nearRows.observe(table);
+    state.next += CHUNK_ROWS;
+  }
+
+  // Natural column widths of a chunk, from a row with one cell per column.
+  function measureColumns(table, count) {
+    const row = Array.from(table.rows).find((r) => r.cells.length === count);
+    return row ? Array.from(row.cells, (cell) => Math.ceil(cell.getBoundingClientRect().width)) : [];
+  }
+
+  // Adds the next chunk whenever a sheet's end comes within ~2 screens.
+  const moreRows = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      const state = target.rows;
+      appendRows(state);
+      moreRows.unobserve(target);
+      // Re-observing reports again at once if the end is still near (a short chunk).
+      if (state.next <= state.range.e.r) moreRows.observe(target);
+      else target.remove();
+    }
+  }, { rootMargin: '0px 0px 200% 0px' });
+
+  // Far chunk -> same-height blank; blank back near the screen -> its rows again.
+  const nearRows = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      const isTable = target.tagName === 'TABLE';
+      if (isIntersecting === isTable) continue;
+      let swap;
+      if (isTable) {
+        swap = document.createElement('div');
+        swap.style.height = target.getBoundingClientRect().height + 'px';
+        swap.chunk = target.chunk;
+      } else {
+        swap = chunkTable(target.chunk.state, target.chunk.from);
+      }
+      nearRows.unobserve(target);
+      target.replaceWith(swap);
+      nearRows.observe(swap);
+    }
+  }, { rootMargin: '300% 0px' });
+
   async function renderSheet(base64, width) {
     fitWidth = width;
     try {
       if (!window.XLSX) await loadScript('xlsx.full.min.js');
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-      const book = XLSX.read(bytes, { type: 'array', sheetRows: MAX_ROWS + 1, cellDates: true, dense: true });
+      const bytes = decodeBase64(base64);
+      const options = { type: 'array', cellDates: true, dense: true };
+      const book = XLSX.read(bytes, { ...options, sheetRows: CHUNK_ROWS });
       const container = document.getElementById('container');
+      const truncated = [];
       for (const name of book.SheetNames) {
         const sheet = book.Sheets[name];
         const card = document.createElement('div');
@@ -216,19 +324,41 @@
           title.textContent = name;
           card.appendChild(title);
         }
-        const html = XLSX.utils.sheet_to_html(sheet, { header: '', footer: '' });
-        const holder = document.createElement('div');
-        holder.innerHTML = html; // SheetJS escapes cell text
-        holder.querySelectorAll('a').forEach((a) => a.removeAttribute('href'));
-        card.appendChild(holder.querySelector('table') ?? document.createElement('table'));
-        const range = sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']);
-        if (range && range.e.r + 1 > MAX_ROWS) {
-          const note = document.createElement('div');
-          note.className = 'note';
-          note.textContent = `Showing the first ${MAX_ROWS} of ${range.e.r + 1} rows.`;
-          card.appendChild(note);
-        }
+        const end = card.appendChild(document.createElement('div'));
+        end.style.height = '1px';
         container.appendChild(card);
+        if (!sheet['!ref']) continue; // empty sheet
+        const range = XLSX.utils.decode_range(sheet['!ref']);
+        // Column span of the whole sheet when the file records it (XLSX does, CSV doesn't).
+        const full = sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']);
+        if (full) {
+          range.s.c = Math.min(range.s.c, full.s.c);
+          range.e.c = Math.max(range.e.c, full.e.c);
+        }
+        const state = { sheet, range, card, end, next: range.s.r };
+        appendRows(state);
+        end.rows = state;
+        // sheetRows counts from row 1, so a full chunk means there may be more.
+        if (range.e.r >= CHUNK_ROWS - 1) truncated.push([name, state]);
+      }
+      if (truncated.length) {
+        // After the first rows have painted: parse everything, then load rows on scroll.
+        requestAnimationFrame(() => setTimeout(() => {
+          const book = XLSX.read(bytes, options);
+          for (const [name, state] of truncated) {
+            state.sheet = book.Sheets[name];
+            const whole = XLSX.utils.decode_range(state.sheet['!ref']);
+            const { range } = state;
+            if (whole.s.c < range.s.c || whole.e.c > range.e.c) {
+              // Later rows are wider (CSV): re-measure so no column is dropped.
+              range.s.c = Math.min(range.s.c, whole.s.c);
+              range.e.c = Math.max(range.e.c, whole.e.c);
+              state.widths = null;
+            }
+            range.e.r = whole.e.r;
+            if (state.next <= range.e.r) moreRows.observe(state.end);
+          }
+        }));
       }
       document.body.style.overflowX = 'hidden';
       return container.querySelector('.sheet td') !== null;
@@ -243,7 +373,7 @@
     fitWidth = width;
     try {
       if (!window.PptxRenderer) await loadScript('pptx-renderer.min.js');
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      const bytes = decodeBase64(base64);
       const host = document.createElement('div');
       host.id = 'pptx';
       host.style.width = (width - 32) + 'px';
@@ -277,9 +407,20 @@
   new ResizeObserver(fitToWidth).observe(document.documentElement);
 
   // Double tap -> Flutter zooms the WebView natively (see _webDoubleTap).
+  // Only touches that didn't move count: quick successive swipes aren't double taps.
   let lastTap = null;
+  let touchStart = null;
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches[0];
+    touchStart = e.touches.length === 1 ? { x: t.pageX, y: t.pageY } : null;
+  }, { passive: true });
   document.addEventListener('touchend', (e) => {
     if (e.touches.length || e.changedTouches.length !== 1) return;
+    const moved = e.changedTouches[0];
+    if (!touchStart || Math.hypot(moved.pageX - touchStart.x, moved.pageY - touchStart.y) > 10) {
+      lastTap = null;
+      return;
+    }
     const t = e.changedTouches[0];
     const now = Date.now();
     if (lastTap && now - lastTap.time < 300 &&

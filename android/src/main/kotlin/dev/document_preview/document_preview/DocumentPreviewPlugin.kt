@@ -16,8 +16,8 @@ import java.util.concurrent.Executors
 
 /**
  * Renders the pages of a local PDF to JPEG bytes with the platform [PdfRenderer], so the
- * preview needs no PDF package. `renderPdf(path, width, maxPages)` resolves
- * with `{pageCount, pages}`, or null when the file can't be rendered (corrupt, password
+ * preview needs no PDF package. `renderPdf(path, width, firstPage, maxPages)` resolves
+ * with `{pageCount, pages, aspectRatios}` for that run of pages, or null when the file can't be rendered (corrupt, password
  * protected...). Dart side: DocumentRenderer in lib/src/renderer.dart.
  */
 class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
@@ -40,11 +40,12 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val path = call.argument<String>("path")
             ?: return result.error("INVALID_ARGS", "path is required", null)
         val width = (call.argument<Int>("width") ?: DEFAULT_WIDTH).coerceIn(1, MAX_WIDTH)
-        val maxPages = (call.argument<Int>("maxPages") ?: MAX_PAGES).coerceIn(1, MAX_PAGES)
+        val firstPage = (call.argument<Int>("firstPage") ?: 0).coerceAtLeast(0)
+        val maxPages = (call.argument<Int>("maxPages") ?: DEFAULT_PAGES).coerceAtLeast(1)
 
         executor.execute {
             val rendered = try {
-                render(File(path), width, maxPages)
+                render(File(path), width, firstPage, maxPages)
             } catch (e: Exception) {
                 Log.w(TAG, "Unable to render $path", e)
                 null
@@ -53,12 +54,15 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun render(file: File, width: Int, maxPages: Int): Map<String, Any> =
+    // ponytail: reopens the file per call; cache the renderer if batch latency shows up.
+    private fun render(file: File, width: Int, firstPage: Int, maxPages: Int): Map<String, Any> =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
             PdfRenderer(fd).use { renderer ->
-                // ponytail: caps pages to bound memory; page in lazily if long documents matter.
-                val pages = (0 until minOf(renderer.pageCount, maxPages)).map { index ->
+                val end = minOf(renderer.pageCount, firstPage + maxPages)
+                val aspectRatios = mutableListOf<Double>()
+                val pages = (firstPage until end).map { index ->
                     renderer.openPage(index).use { page ->
+                        aspectRatios.add(page.height.toDouble() / page.width)
                         val height = width * page.height / page.width
                         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(Color.WHITE) // PDFs are transparent by default
@@ -70,7 +74,7 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         }
                     }
                 }
-                mapOf("pageCount" to renderer.pageCount, "pages" to pages)
+                mapOf("pageCount" to renderer.pageCount, "pages" to pages, "aspectRatios" to aspectRatios)
             }
         }
 
@@ -79,7 +83,7 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private const val TAG = "DocumentPreviewPlugin"
         private const val DEFAULT_WIDTH = 720
         private const val MAX_WIDTH = 1440
-        private const val MAX_PAGES = 10
+        private const val DEFAULT_PAGES = 10
         private const val JPEG_QUALITY = 90
     }
 }

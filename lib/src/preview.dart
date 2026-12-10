@@ -136,6 +136,7 @@ class DocumentPreview extends StatefulWidget {
     this.unavailableMessage = "We can't show a preview of this file.",
     this.unavailableIcon,
     this.textOnlyLabel = 'Text-only preview: formatting and images are not shown.',
+    this.wrapSheetText = false,
   });
 
   /// Resolves to the file to preview; null shows "Preview not available".
@@ -159,6 +160,11 @@ class DocumentPreview extends StatefulWidget {
   /// Note above the text-only fallback (legacy DOC/PPT on Android, failed renders).
   final String textOnlyLabel;
 
+  /// Spreadsheets (XLSX, XLS, CSV): false shows each cell's full text on one line,
+  /// with the sheet scrolling sideways; true wraps long text at 320px. Read once,
+  /// when the sheet is first drawn.
+  final bool wrapSheetText;
+
   @override
   State<DocumentPreview> createState() => _DocumentPreviewState();
 }
@@ -171,6 +177,10 @@ class _DocumentPreviewState extends State<DocumentPreview> {
   static const _pageShadow = [
     BoxShadow(color: Color(0x1F17142A), offset: Offset(0, 2), blurRadius: 6),
   ];
+  // PDF pages render on demand in batches; at most _cachedPages JPEGs stay in memory,
+  // the ones nearest the visible page.
+  static const _batchPages = 4;
+  static const _cachedPages = 40;
 
   final _scrollController = ScrollController();
   _PreviewStatus _status = _PreviewStatus.loading;
@@ -178,7 +188,13 @@ class _DocumentPreviewState extends State<DocumentPreview> {
   List<DocumentParagraph> _paragraphs = const [];
   ({Uint8List bytes, String render})? _webDocument; // for the bundled JS renderers
   bool _webRenderStarted = false;
-  List<Uint8List> _pages = const [];
+  File? _pdf;
+  int _pdfWidth = 0;
+  final _pages = <int, Uint8List>{}; // page index -> JPEG
+  final _aspectRatios = <int, double>{}; // page index -> height / width
+  final _wantedPages = <int>{};
+  final _failedPages = <int>{};
+  bool _fetchingPages = false;
   int _pageCount = 0;
   int _currentPage = 1;
 
@@ -211,7 +227,11 @@ class _DocumentPreviewState extends State<DocumentPreview> {
     if (file == null) return _setStatus(_PreviewStatus.unavailable);
 
     final width = MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context);
-    final rendered = await DocumentRenderer.renderPdf(file, width: width.round());
+    final rendered = await DocumentRenderer.renderPdf(
+      file,
+      width: width.round(),
+      maxPages: _batchPages,
+    );
     if (!mounted) return;
     if (rendered == null) {
       // Everything but PDF: the bundled JS renderers in a WebView, same look on both
@@ -229,9 +249,71 @@ class _DocumentPreviewState extends State<DocumentPreview> {
       }
       return _setStatus(_PreviewStatus.unavailable);
     }
-    _pages = rendered.pages;
+    _pdf = file;
+    _pdfWidth = width.round();
     _pageCount = rendered.pageCount;
+    _storePages(0, rendered);
     _setStatus(_PreviewStatus.loaded);
+  }
+
+  void _storePages(
+    int first,
+    ({List<Uint8List> pages, List<double> aspectRatios, int pageCount}) r,
+  ) {
+    for (var i = 0; i < r.pages.length; i++) {
+      _pages[first + i] = r.pages[i];
+      if (i < r.aspectRatios.length) _aspectRatios[first + i] = r.aspectRatios[i];
+    }
+    final current = _currentPage - 1;
+    while (_pages.length > _cachedPages) {
+      final farthest = _pages.keys.reduce(
+        (a, b) => (a - current).abs() >= (b - current).abs() ? a : b,
+      );
+      _pages.remove(farthest);
+    }
+  }
+
+  /// Renders the wanted pages nearest the visible one, one batch at a time, so a fast
+  /// fling doesn't queue renders for pages already scrolled past.
+  Future<void> _fetchPages() async {
+    if (_fetchingPages) return;
+    _fetchingPages = true;
+    try {
+      while (mounted) {
+        final current = _currentPage - 1;
+        _wantedPages.removeWhere(
+          (i) => _pages.containsKey(i) || (i - current).abs() > _cachedPages ~/ 2,
+        );
+        if (_wantedPages.isEmpty) return;
+        final next = _wantedPages.reduce(
+          (a, b) => (a - current).abs() <= (b - current).abs() ? a : b,
+        );
+        // Widen to a run of uncached pages around `next`, in either scroll direction.
+        var first = next, end = next + 1;
+        bool free(int i) => i >= 0 && i < _pageCount && !_pages.containsKey(i);
+        while (end - first < _batchPages && free(end)) {
+          end++;
+        }
+        while (end - first < _batchPages && free(first - 1)) {
+          first--;
+        }
+        final rendered = await DocumentRenderer.renderPdf(
+          _pdf!,
+          width: _pdfWidth,
+          firstPage: first,
+          maxPages: end - first,
+        );
+        if (!mounted) return;
+        if (rendered == null) {
+          _failedPages.addAll([for (var i = first; i < end; i++) i]);
+          _wantedPages.removeAll(_failedPages);
+          continue;
+        }
+        setState(() => _storePages(first, rendered));
+      }
+    } finally {
+      _fetchingPages = false;
+    }
   }
 
   /// Text-only view: legacy DOC/PPT on Android, and documents a renderer failed on.
@@ -252,12 +334,12 @@ class _DocumentPreviewState extends State<DocumentPreview> {
 
   void _updateCurrentPage() {
     final position = _scrollController.position;
-    if (_pages.isEmpty || !position.hasContentDimensions) return;
+    if (_pageCount == 0 || !position.hasContentDimensions) return;
     final page = currentDocumentPage(
       offset: position.pixels,
       viewport: position.viewportDimension,
       contentExtent: position.maxScrollExtent + position.viewportDimension,
-      pageCount: _pages.length,
+      pageCount: _pageCount,
       padding: _pagePadding.vertical / 2,
       gap: _pageGap,
     );
@@ -282,7 +364,7 @@ class _DocumentPreviewState extends State<DocumentPreview> {
                 _status != _PreviewStatus.unavailable)
               _buildDocumentWebView(),
             if (_status == _PreviewStatus.loaded && _paragraphs.isNotEmpty) _buildTextPage(),
-            if (_status == _PreviewStatus.loaded && _pages.isNotEmpty) ...[
+            if (_status == _PreviewStatus.loaded && _pageCount > 0) ...[
               _buildPages(),
               Positioned(
                 top: 10,
@@ -379,8 +461,14 @@ class _DocumentPreviewState extends State<DocumentPreview> {
         _webRenderStarted = true;
         final result = await controller
             .callAsyncJavaScript(
-              functionBody: 'return await ${document.render}(b64, width);',
-              arguments: {'b64': base64Encode(document.bytes), 'width': context.size?.width ?? 0},
+              functionBody:
+                  "document.body.classList.toggle('wrap-cells', wrap);"
+                  'return await ${document.render}(b64, width);',
+              arguments: {
+                'b64': base64Encode(document.bytes),
+                'width': context.size?.width ?? 0,
+                'wrap': widget.wrapSheetText,
+              },
             )
             .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e'));
         if (result?.value == true) return _setStatus(_PreviewStatus.loaded);
@@ -479,20 +567,37 @@ class _DocumentPreviewState extends State<DocumentPreview> {
         ListView.separated(
           controller: _scrollController,
           padding: _pagePadding,
-          itemCount: _pages.length,
+          itemCount: _pageCount,
           separatorBuilder: (_, _) => const SizedBox(height: _pageGap),
-          itemBuilder: (_, index) => DecoratedBox(
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(3),
-              boxShadow: _pageShadow,
-            ),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(3),
-              child: Image.memory(_pages[index], fit: BoxFit.fitWidth, gaplessPlayback: true),
-            ),
-          ),
+          itemBuilder: (_, index) => _buildPage(index),
         ),
+      ),
+    );
+  }
+
+  /// A rendered page, or a blank page of the same shape while it renders.
+  Widget _buildPage(int index) {
+    final page = _pages[index];
+    if (page == null && !_failedPages.contains(index)) {
+      _wantedPages.add(index);
+      _fetchPages(); // runs until its first await; setState only happens after
+    }
+    // ponytail: unrendered pages take the first page's shape; mixed sizes shift a little on load.
+    final aspectRatio = _aspectRatios[index] ?? _aspectRatios[0] ?? 1.414;
+    return AspectRatio(
+      aspectRatio: 1 / aspectRatio,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(3),
+          boxShadow: _pageShadow,
+        ),
+        child: page == null
+            ? null
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(3),
+                child: Image.memory(page, fit: BoxFit.fill, gaplessPlayback: true),
+              ),
       ),
     );
   }
