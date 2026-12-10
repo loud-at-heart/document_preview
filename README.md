@@ -53,6 +53,16 @@ Pinch or double-tap to zoom. Links tapped inside a document open in the system b
 - DOCX/RTF use the fonts on the device. Documents set in Calibri or Cambria may lay out differently.
 - Text fallback keeps paragraphs, bold, headings and bullets only.
 
+## Reporting issues
+
+Found a document that doesn't preview correctly, or have an idea?
+[Open an issue](https://github.com/loud-at-heart/document_preview/issues/new/choose) and pick
+a template. For bugs, please include:
+
+- the file, or a copy with the same problem (remove anything confidential: issues are public),
+- platform, device and OS version, `document_preview` version and `flutter --version`,
+- the `[document_preview]` lines from the debug console, which carry renderer errors.
+
 ## License
 
 MIT, see [LICENSE](LICENSE).
