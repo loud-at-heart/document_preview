@@ -2,6 +2,11 @@
 
 [![pub package](https://img.shields.io/pub/v/document_preview.svg)](https://pub.dev/packages/document_preview)
 [![CI](https://github.com/loud-at-heart/document_preview/actions/workflows/ci.yml/badge.svg)](https://github.com/loud-at-heart/document_preview/actions/workflows/ci.yml)
+[![pub points](https://img.shields.io/pub/points/document_preview)](https://pub.dev/packages/document_preview/score)
+[![pub likes](https://img.shields.io/pub/likes/document_preview)](https://pub.dev/packages/document_preview/score)
+[![downloads](https://img.shields.io/pub/dm/document_preview)](https://pub.dev/packages/document_preview/score)
+[![platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS-blue)](https://pub.dev/packages/document_preview)
+[![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no network is used.
 
