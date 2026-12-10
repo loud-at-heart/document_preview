@@ -18,6 +18,10 @@
 * `DocumentType` lists each format's `extensions`, `mimeTypes` and
   `uniformTypeIdentifiers` for file pickers, also for a list of types
   (`[DocumentType.pdf, DocumentType.docx].mimeTypes`).
+* `DocumentThumbnail` fits the first page to its width, top first, on white: short
+  documents were cropped to a few enlarged words.
+* Example app: a samples gallery with format filters, and previews either full screen
+  or in a bottom sheet (file header, search, browsing, a first-time pinch-to-zoom hint).
 
 ## 0.2.0
 

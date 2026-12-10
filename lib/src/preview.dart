@@ -105,7 +105,12 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
           color: DocumentPreviewTheme.of(context).thumbnailBackgroundColor,
           borderRadius: BorderRadius.circular(2),
         ),
-        child: Image.memory(page, fit: BoxFit.cover, alignment: Alignment.topCenter),
+        // Fit to the width, top first, on white paper: a short document's snapshot is
+        // wide and short, and covering the box would blow it up to a few words.
+        child: ColoredBox(
+          color: Colors.white,
+          child: Image.memory(page, fit: BoxFit.fitWidth, alignment: Alignment.topCenter),
+        ),
       ),
     );
   }
