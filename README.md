@@ -1,6 +1,7 @@
 # document_preview
 
 [![pub package](https://img.shields.io/pub/v/document_preview.svg)](https://pub.dev/packages/document_preview)
+[![CI](https://github.com/loud-at-heart/document_preview/actions/workflows/ci.yml/badge.svg)](https://github.com/loud-at-heart/document_preview/actions/workflows/ci.yml)
 
 Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no network is used.
 
