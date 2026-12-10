@@ -1,6 +1,6 @@
 name: document_preview
 description: "Offline document viewer for Flutter: PDF (including password-protected), Word DOCX, Excel XLSX/CSV, PowerPoint PPTX and RTF, with search and thumbnails. No server needed."
-version: 0.2.0
+version: 0.3.0
 repository: https://github.com/loud-at-heart/document_preview
 issue_tracker: https://github.com/loud-at-heart/document_preview/issues
 topics:

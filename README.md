@@ -12,7 +12,7 @@ Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no
 
 | Format | Preview | Thumbnail |
 |---|---|---|
-| `.pdf` | OS renderer (Android `PdfRenderer`, iOS PDFKit) → page images in a Flutter list | ✓ |
+| `.pdf` | OS renderer (Android `PdfRenderer`, iOS PDFKit) → page images in a Flutter list; password-protected PDFs too | ✓ |
 | `.docx` `.docm` | bundled [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) in a WebView; text fallback | ✓ |
 | `.xlsx` `.xlsm` `.xls` | bundled [SheetJS CE](https://sheetjs.com) in a WebView: values and merges, no cell styles | ✓ |
 | `.csv` `.tsv` | SheetJS, recognised by file extension | ✓ |
@@ -23,8 +23,10 @@ Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no
 Formats are detected from file content (magic bytes, zip entries, OLE streams), so a
 wrong or missing extension is fine, except for CSV/TSV.
 
-The PDF path bundles no PDF engine. The JS renderers load only when their format is
-opened.
+Every format is searchable with highlights, a match count and next/previous, except
+`.doc`/`.ppt` on iOS (drawn by Apple's viewer). The JS renderers load only when their
+format is opened. The bundled [pdf.js](https://mozilla.github.io/pdf.js/) is used only
+where the OS can't do it: protected PDFs and PDF search before Android 15.
 
 ## Usage
 
@@ -38,10 +40,63 @@ DocumentThumbnail(load: () async => file, fallback: const Icon(Icons.description
 
 // Lower level.
 final pdf = await DocumentRenderer.renderPdf(file, width: 1080); // JPEG pages
+final hits = await DocumentRenderer.searchPdf(file, 'invoice'); // pages + rectangles
 final type = detectDocumentType(bytes, fileName: file.path); // DocumentType.xlsx, ...
+
+// File pickers (e.g. file_selector's XTypeGroup): extensions, MIME types, iOS UTIs.
+const types = [DocumentType.pdf, DocumentType.docx, DocumentType.doc, DocumentType.rtf];
+XTypeGroup(label: 'documents', extensions: types.extensions,
+    mimeTypes: types.mimeTypes, uniformTypeIdentifiers: types.uniformTypeIdentifiers);
 ```
 
 Pinch or double-tap to zoom. Links tapped inside a document open in the system browser or app.
+
+### Search
+
+```dart
+final search = DocumentPreviewController(); // dispose it with your State
+
+AppBar(title: DocumentSearchBar(controller: search)); // field, "3 of 12", ↑ ↓, Aa, whole word
+DocumentPreview(file: file, controller: search);
+
+// Or drive it yourself:
+await search.search('total', caseSensitive: false, wholeWord: true);
+search.matchCount; search.currentMatch; search.next(); search.previous(); search.clear();
+```
+
+Every match is highlighted and the current one is scrolled into view. The query is
+literal text, case-insensitive by default. Long PDFs are searched in batches: the count
+grows (shown as "12+") until `isSearching` is false. Spreadsheets search every row,
+including those not drawn yet.
+
+### Password-protected PDFs
+
+The preview asks for the password, says when it's wrong, and opens the PDF. Pass
+`password:` to try one first, `passwordBuilder:` for your own prompt, or the `password*`
+texts to translate the default one. `DocumentRenderer.renderPdf` and `searchPdf` throw
+`DocumentPasswordException` (`incorrect: true` for a wrong password).
+
+### Theming and custom states
+
+Colours and text styles follow your app's `ColorScheme` and `TextTheme`, light and dark.
+Restyle every preview with a theme extension; unset fields keep their defaults:
+
+```dart
+ThemeData(extensions: const [
+  DocumentPreviewTheme(
+    backgroundColor: Colors.white,
+    borderRadius: 0,
+    highlightColor: Color(0x6600B0FF),
+    currentHighlightColor: Color(0xAA0091EA),
+  ),
+]);
+```
+
+`DocumentPreviewTheme` also covers the spinner, titles and messages, icons, the page
+badge, scrollbar, page corners and shadow, and the thumbnail background. Replace whole
+states with `loadingBuilder`, `unavailableBuilder`, `passwordBuilder` and
+`pageIndicatorBuilder` (return `SizedBox.shrink()` to hide the badge), and every text with
+the `loadingTitle`, `unavailableTitle`, ... parameters.
 
 ## Setup
 
@@ -54,7 +109,6 @@ Pinch or double-tap to zoom. Links tapped inside a document open in the system b
 - Spreadsheets show values only: no cell colours, borders, charts or formulas'
   formatting (SheetJS Community Edition doesn't read styles).
 - Legacy `.doc`/`.ppt` on Android are text only, marked as such in the preview.
-- Password-protected PDFs show "Preview not available".
 - DOCX/RTF use the fonts on the device. Documents set in Calibri or Cambria may lay out differently.
 - Text fallback keeps paragraphs, bold, headings and bullets only.
 
