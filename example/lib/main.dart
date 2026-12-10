@@ -5,10 +5,20 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
-void main() => runApp(const MaterialApp(home: SamplesScreen()));
+void main() => runApp(
+  MaterialApp(
+    theme: ThemeData(colorSchemeSeed: Colors.indigo),
+    darkTheme: ThemeData(
+      colorSchemeSeed: Colors.indigo,
+      brightness: Brightness.dark,
+    ),
+    home: const SamplesScreen(),
+  ),
+);
 
 const _samples = [
   'sample.pdf',
+  'sample_protected.pdf', // password: secret
   'sample.docx',
   'sample.docm',
   'sample.xlsx',
@@ -69,20 +79,40 @@ class _PreviewScreen extends StatefulWidget {
 
 class _PreviewScreenState extends State<_PreviewScreen> {
   late final Future<File?> _file = _sampleFile(widget.name);
+  final _search = DocumentPreviewController();
+  bool _searching = false;
   bool _wrap = false;
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.name),
+        title: _searching
+            ? DocumentSearchBar(
+                controller: _search,
+                onClose: () => setState(() => _searching = false),
+              )
+            : Text(widget.name),
         actions: [
+          if (!_searching)
+            IconButton(
+              tooltip: 'Search',
+              icon: const Icon(Icons.search),
+              onPressed: () => setState(() => _searching = true),
+            ),
           // wrapSheetText is read once, so the key reloads the preview on toggle.
-          IconButton(
-            tooltip: _wrap ? 'One line per cell' : 'Wrap cell text',
-            icon: Icon(_wrap ? Icons.wrap_text : Icons.short_text),
-            onPressed: () => setState(() => _wrap = !_wrap),
-          ),
+          if (!_searching)
+            IconButton(
+              tooltip: _wrap ? 'One line per cell' : 'Wrap cell text',
+              icon: Icon(_wrap ? Icons.wrap_text : Icons.short_text),
+              onPressed: () => setState(() => _wrap = !_wrap),
+            ),
         ],
       ),
       body: Padding(
@@ -90,6 +120,7 @@ class _PreviewScreenState extends State<_PreviewScreen> {
         child: DocumentPreview(
           key: ValueKey(_wrap),
           file: _file,
+          controller: _search,
           wrapSheetText: _wrap,
         ),
       ),

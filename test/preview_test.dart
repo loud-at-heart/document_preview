@@ -1,0 +1,566 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:document_preview/document_preview.dart';
+import 'package:document_preview/src/preview.dart' show PdfMatchPainter, highlightedRuns, cssColor;
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+// 1x1 PNG: stands in for rendered page JPEGs.
+final _png = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+);
+
+const _channel = MethodChannel('document_preview');
+
+/// The native side, faked: a 3-page PDF protected by "secret", with "needle" on
+/// pages 0 and 2.
+class FakeNative {
+  final calls = <MethodCall>[];
+  bool protected = true;
+
+  Future<Object?> handle(MethodCall call) async {
+    calls.add(call);
+    final args = (call.arguments as Map?) ?? const {};
+    void checkPassword() {
+      if (!protected || args['password'] == 'secret') return;
+      throw PlatformException(
+        code: args['password'] == null ? 'PASSWORD_REQUIRED' : 'PASSWORD_INCORRECT',
+      );
+    }
+
+    switch (call.method) {
+      case 'capabilities':
+        return {'password': true, 'search': true};
+      case 'renderPdf':
+        checkPassword();
+        final first = args['firstPage'] as int;
+        final count = (3 - first).clamp(0, args['maxPages'] as int);
+        return {
+          'pageCount': 3,
+          'pages': [for (var i = 0; i < count; i++) _png],
+          'aspectRatios': [for (var i = 0; i < count; i++) 1.4],
+        };
+      case 'searchPdf':
+        checkPassword();
+        if ((args['query'] as String).toLowerCase() != 'needle') {
+          return {'pageCount': 3, 'matches': <Object>[]};
+        }
+        final first = args['firstPage'] as int;
+        final end = first + (args['maxPages'] as int);
+        return {
+          'pageCount': 3,
+          'matches': [
+            for (final page in [0, 2])
+              if (page >= first && page < end)
+                {
+                  'page': page,
+                  'rects': [0.1, 0.2, 0.3, 0.25],
+                },
+          ],
+        };
+    }
+    return null;
+  }
+}
+
+late FakeNative native;
+late File pdf;
+
+Widget _app(Widget child, {ThemeData? theme}) => MaterialApp(
+  theme: theme,
+  home: Scaffold(body: SizedBox(width: 400, height: 700, child: child)),
+);
+
+/// Pumps until [finder] shows, letting real file IO complete in between.
+Future<void> _pumpUntil(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 100; i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+    if (finder.evaluate().isNotEmpty) return;
+  }
+  fail('never found $finder');
+}
+
+void main() {
+  setUpAll(() {
+    pdf = File('example/assets/sample.pdf'); // only its %PDF- header is read; pages are faked
+  });
+
+  setUp(() {
+    native = FakeNative();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      _channel,
+      native.handle,
+    );
+  });
+
+  group('password', () {
+    testWidgets('asks, rejects a wrong password, opens with the right one', (tester) async {
+      var done = 0;
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), onLoadingDone: () => done++)),
+      );
+      await _pumpUntil(tester, find.text('Password required'));
+      expect(done, 1);
+      expect(find.text('Incorrect password. Try again.'), findsNothing);
+
+      await tester.enterText(find.byType(TextField), 'wrong');
+      await tester.tap(find.text('Open'));
+      await _pumpUntil(tester, find.text('Incorrect password. Try again.'));
+
+      await tester.enterText(find.byType(TextField), 'secret');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      expect(find.text('Password required'), findsNothing);
+      expect(done, 1, reason: 'reported once');
+      expect(
+        native.calls
+            .where((c) => c.method == 'renderPdf')
+            .map((c) => c.arguments['password'])
+            .take(3),
+        [null, 'wrong', 'secret'],
+      );
+    });
+
+    testWidgets('an empty password is not submitted', (tester) async {
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf))));
+      await _pumpUntil(tester, find.text('Password required'));
+      final renders = native.calls.length;
+      await tester.tap(find.text('Open'));
+      await tester.pump();
+      expect(native.calls.length, renders);
+      expect(find.text('Password required'), findsOneWidget);
+    });
+
+    testWidgets('the password field can be revealed', (tester) async {
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf))));
+      await _pumpUntil(tester, find.text('Password required'));
+      bool obscured() => tester.widget<EditableText>(find.byType(EditableText)).obscureText;
+      expect(obscured(), isTrue);
+      await tester.tap(find.byIcon(Icons.visibility_outlined));
+      await tester.pump();
+      expect(obscured(), isFalse);
+    });
+
+    testWidgets('a given password opens straight away', (tester) async {
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf), password: 'secret')));
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+    });
+
+    testWidgets('passwordBuilder replaces the prompt', (tester) async {
+      DocumentPasswordRequest? request;
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(pdf),
+            password: 'wrong',
+            passwordBuilder: (_, r) {
+              request = r;
+              return const Text('custom prompt');
+            },
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('custom prompt'));
+      expect(request!.incorrect, isTrue);
+      expect(find.byType(TextField), findsNothing);
+      request!.submit('secret');
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+    });
+
+    testWidgets('texts are customisable', (tester) async {
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(pdf),
+            passwordTitle: 'Geschützt',
+            passwordMessage: 'Passwort eingeben',
+            passwordHint: 'Passwort',
+            passwordSubmitLabel: 'Öffnen',
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('Geschützt'));
+      expect(find.text('Passwort eingeben'), findsOneWidget);
+      expect(find.text('Passwort'), findsOneWidget);
+      expect(find.text('Öffnen'), findsOneWidget);
+    });
+
+    test('renderPdf and searchPdf throw DocumentPasswordException', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      await expectLater(
+        DocumentRenderer.renderPdf(pdf, width: 100),
+        throwsA(isA<DocumentPasswordException>().having((e) => e.incorrect, 'incorrect', false)),
+      );
+      await expectLater(
+        DocumentRenderer.searchPdf(pdf, 'needle', password: 'x'),
+        throwsA(isA<DocumentPasswordException>().having((e) => e.incorrect, 'incorrect', true)),
+      );
+      final result = await DocumentRenderer.searchPdf(pdf, 'needle', password: 'secret');
+      expect(result!.matches.map((m) => m.page), [0, 2]);
+      expect(result.matches.first.rects.single, const Rect.fromLTRB(0.1, 0.2, 0.3, 0.25));
+    });
+
+    testWidgets('DocumentThumbnail shows the fallback without the password', (tester) async {
+      await tester.pumpWidget(
+        _app(DocumentThumbnail(load: () async => pdf, fallback: const Text('fallback'))),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+      expect(find.text('fallback'), findsOneWidget);
+      await tester.pumpWidget(
+        _app(
+          DocumentThumbnail(
+            key: const ValueKey('with password'),
+            load: () async => pdf,
+            password: 'secret',
+            fallback: const Text('fallback'),
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.byType(Image));
+    });
+  });
+
+  group('builders', () {
+    testWidgets('loadingBuilder, pageIndicatorBuilder', (tester) async {
+      native.protected = false;
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(pdf),
+            loadingBuilder: (_) => const Text('loading…'),
+            pageIndicatorBuilder: (_, page, count) => Text('$page/$count'),
+          ),
+        ),
+      );
+      expect(find.text('loading…'), findsOneWidget);
+      expect(find.text('Generating preview...'), findsNothing);
+      await _pumpUntil(tester, find.text('1/3'));
+      expect(find.text('loading…'), findsNothing);
+    });
+
+    testWidgets('unavailableBuilder and unavailableIcon', (tester) async {
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(null),
+            unavailableBuilder: (_) => const Text('nothing here'),
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('nothing here'));
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            key: const ValueKey(2),
+            file: Future.value(null),
+            unavailableIcon: const Icon(Icons.block),
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.byIcon(Icons.block));
+      expect(find.text('Preview not available'), findsOneWidget);
+    });
+  });
+
+  group('theme', () {
+    testWidgets('defaults follow the app colour scheme, light and dark', (tester) async {
+      for (final brightness in Brightness.values) {
+        final theme = ThemeData(colorSchemeSeed: Colors.teal, brightness: brightness);
+        late DocumentPreviewTheme resolved;
+        await tester.pumpWidget(
+          _app(
+            Builder(
+              builder: (context) {
+                resolved = DocumentPreviewTheme.of(context);
+                return const SizedBox();
+              },
+            ),
+            theme: theme,
+          ),
+        );
+        await tester.pumpAndSettle(); // MaterialApp animates theme changes
+        expect(resolved.backgroundColor, theme.colorScheme.surfaceContainerLow);
+        expect(resolved.progressColor, theme.colorScheme.primary);
+        expect(resolved.titleStyle!.color, theme.colorScheme.onSurface);
+        expect(
+          resolved.pageIndicatorColor,
+          theme.colorScheme.inverseSurface.withValues(alpha: 0.8),
+        );
+      }
+    });
+
+    testWidgets('an app extension overrides only what it sets', (tester) async {
+      final theme = ThemeData(
+        extensions: const [DocumentPreviewTheme(backgroundColor: Colors.black, borderRadius: 0)],
+      );
+      native.protected = false;
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf)), theme: theme));
+      final box = tester.widget<ColoredBox>(
+        find.descendant(of: find.byType(DocumentPreview), matching: find.byType(ColoredBox)).first,
+      );
+      expect(box.color, Colors.black);
+      final clip = tester.widget<ClipRRect>(
+        find.descendant(of: find.byType(DocumentPreview), matching: find.byType(ClipRRect)).first,
+      );
+      expect(clip.borderRadius, BorderRadius.zero);
+      final spinner = tester.widget<CircularProgressIndicator>(
+        find.byType(CircularProgressIndicator),
+      );
+      expect(spinner.color, theme.colorScheme.primary, reason: 'unset fields keep defaults');
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+    });
+
+    testWidgets('accentColor wins over the theme', (tester) async {
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Completer<File?>().future, accentColor: Colors.pink)),
+      );
+      expect(
+        tester.widget<CircularProgressIndicator>(find.byType(CircularProgressIndicator)).color,
+        Colors.pink,
+      );
+    });
+
+    test('copyWith, lerp, equality', () {
+      const a = DocumentPreviewTheme(borderRadius: 0, highlightColor: Color(0xFF000000));
+      const b = DocumentPreviewTheme(borderRadius: 10, highlightColor: Color(0xFFFFFFFF));
+      expect(a.copyWith(borderRadius: 10).borderRadius, 10);
+      expect(a.copyWith(borderRadius: 10).highlightColor, a.highlightColor);
+      final mid = a.lerp(b, 0.5);
+      expect(mid.borderRadius, 5);
+      expect(mid.highlightColor, Color.lerp(a.highlightColor, b.highlightColor, 0.5));
+      expect(a, const DocumentPreviewTheme(borderRadius: 0, highlightColor: Color(0xFF000000)));
+      expect(
+        a.hashCode,
+        const DocumentPreviewTheme(borderRadius: 0, highlightColor: Color(0xFF000000)).hashCode,
+      );
+      expect(a == b, isFalse);
+    });
+
+    test('cssColor', () {
+      expect(cssColor(const Color(0x80FF0010)), 'rgba(255, 0, 16, 0.502)');
+    });
+  });
+
+  group('search', () {
+    testWidgets('PDF: counts, highlights, steps with wrap-around, clears', (tester) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), controller: controller)),
+      );
+      expect(controller.canSearch, isFalse);
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      expect(controller.canSearch, isTrue);
+
+      await tester.runAsync(() => controller.search('NEEDLE'));
+      await tester.pump();
+      expect(controller.matchCount, 2);
+      expect(controller.currentMatch, 0);
+      expect(controller.isSearching, isFalse);
+      final painter = tester
+          .widgetList<CustomPaint>(find.byType(CustomPaint))
+          .map((p) => p.painter)
+          .whereType<PdfMatchPainter>()
+          .first;
+      expect(painter.matches.single.page, 0);
+      expect(painter.current, painter.matches.single);
+
+      await controller.next();
+      expect(controller.currentMatch, 1);
+      await controller.next();
+      expect(controller.currentMatch, 0, reason: 'wraps forward');
+      await controller.previous();
+      expect(controller.currentMatch, 1, reason: 'wraps back');
+
+      final search = native.calls.lastWhere((c) => c.method == 'searchPdf');
+      expect(search.arguments['caseSensitive'], isFalse);
+      await tester.runAsync(
+        () => controller.search('needle', caseSensitive: true, wholeWord: true),
+      );
+      expect(
+        native.calls.lastWhere((c) => c.method == 'searchPdf').arguments,
+        containsPair('wholeWord', true),
+      );
+      expect(controller.caseSensitive, isTrue);
+
+      controller.clear();
+      await tester.pump();
+      expect(controller.matchCount, 0);
+      expect(controller.currentMatch, -1);
+      expect(
+        tester
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((p) => p.painter)
+            .whereType<PdfMatchPainter>(),
+        isEmpty,
+      );
+    });
+
+    testWidgets('a query set before loading runs once the document opens', (tester) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await controller.search('needle');
+      expect(controller.matchCount, 0);
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), controller: controller)),
+      );
+      for (var i = 0; i < 100 && controller.matchCount == 0; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump();
+      }
+      expect(controller.matchCount, 2);
+    });
+
+    testWidgets('no matches; nothing to step through', (tester) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), controller: controller)),
+      );
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      await tester.runAsync(() => controller.search('hay'));
+      expect(controller.matchCount, 0);
+      await controller.next();
+      expect(controller.currentMatch, -1);
+    });
+
+    testWidgets('text-only page (legacy PPT off iOS): highlights and counts', (tester) async {
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(File('example/assets/sample.ppt')),
+            controller: controller,
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.textContaining('Text-only preview'));
+      await tester.runAsync(() => controller.search('page'));
+      await tester.pump();
+      expect(controller.matchCount, greaterThanOrEqualTo(3));
+      final theme = DocumentPreviewTheme.of(tester.element(find.byType(DocumentPreview)));
+      final spans = <TextSpan>[];
+      for (final rich in tester.widgetList<RichText>(find.byType(RichText))) {
+        rich.text.visitChildren((span) {
+          if (span is TextSpan) spans.add(span);
+          return true;
+        });
+      }
+      final current = spans.where((s) => s.style?.backgroundColor == theme.currentHighlightColor);
+      final others = spans.where((s) => s.style?.backgroundColor == theme.highlightColor);
+      expect(current.map((s) => s.text!.toLowerCase()), ['page']);
+      expect(others.length, controller.matchCount - 1);
+      await controller.next();
+      await tester.pumpAndSettle();
+      expect(controller.currentMatch, 1);
+    });
+
+    testWidgets('a second preview with the same controller takes it over; dispose detaches', (
+      tester,
+    ) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), controller: controller)),
+      );
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      expect(controller.canSearch, isTrue);
+      await tester.pumpWidget(_app(const SizedBox()));
+      expect(controller.canSearch, isFalse);
+    });
+  });
+
+  group('DocumentSearchBar', () {
+    testWidgets('typing searches; shows the count; buttons step; close clears', (tester) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      var closed = false;
+      await tester.pumpWidget(
+        _app(
+          Column(
+            children: [
+              DocumentSearchBar(controller: controller, onClose: () => closed = true),
+              Expanded(
+                child: DocumentPreview(file: Future.value(pdf), controller: controller),
+              ),
+            ],
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      await tester.enterText(find.byType(TextField), 'needle');
+      await tester.pump(const Duration(milliseconds: 300)); // debounce
+      await _pumpUntil(tester, find.text('1 of 2'));
+      await tester.tap(find.byTooltip('Next match'));
+      await tester.pump();
+      expect(find.text('2 of 2'), findsOneWidget);
+      await tester.tap(find.byTooltip('Previous match'));
+      await tester.pump();
+      expect(find.text('1 of 2'), findsOneWidget);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pump();
+      expect(find.text('2 of 2'), findsOneWidget, reason: 'enter goes to the next match');
+
+      await tester.tap(find.byTooltip('Whole words'));
+      await _pumpUntil(tester, find.text('1 of 2'));
+      expect(controller.wholeWord, isTrue);
+
+      await tester.enterText(find.byType(TextField), 'hay');
+      await tester.pump(const Duration(milliseconds: 300));
+      await _pumpUntil(tester, find.text('No matches'));
+      expect(
+        tester
+            .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.keyboard_arrow_down))
+            .onPressed,
+        isNull,
+      );
+
+      await tester.tap(find.byTooltip('Close search'));
+      await tester.pump();
+      expect(closed, isTrue);
+      expect(controller.query, isEmpty);
+    });
+
+    testWidgets('disabled until the document is searchable', (tester) async {
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_app(DocumentSearchBar(controller: controller)));
+      expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
+    });
+  });
+
+  test('highlightedRuns splits runs at match edges, keeping bold', () {
+    const h = Color(0xFF00FF00), c = Color(0xFFFF0000);
+    final spans = highlightedRuns(
+      const [('Hello wo', false), ('rld again', true)],
+      const [(0, 6, 11), (1, 12, 17)], // "world" across runs, "again"
+      current: 1,
+      highlight: h,
+      currentHighlight: c,
+    );
+    expect(
+      [
+        for (final s in spans)
+          (s.text, s.style?.fontWeight == FontWeight.bold, s.style?.backgroundColor),
+      ],
+      [
+        ('Hello ', false, null),
+        ('wo', false, h),
+        ('rld', true, h),
+        (' ', true, null),
+        ('again', true, c),
+      ],
+    );
+  });
+}

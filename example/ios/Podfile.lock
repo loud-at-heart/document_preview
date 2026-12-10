@@ -1,5 +1,5 @@
 PODS:
-  - document_preview (0.1.0):
+  - document_preview (0.2.0):
     - Flutter
   - Flutter (1.0.0)
   - flutter_inappwebview_ios (0.0.1):
@@ -56,7 +56,7 @@ EXTERNAL SOURCES:
     :path: ".symlinks/plugins/url_launcher_ios/ios"
 
 SPEC CHECKSUMS:
-  document_preview: 47d3a293ba9bc83b4a1e784d42ef7125103da2b4
+  document_preview: f3fe59b5656e3c6901325af19e113e3c21a0a7c5
   Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
   flutter_inappwebview_ios: 9cde7869829d54b4110df350f3eedd192c5a4aea
   integration_test: 4a889634ef21a45d28d50d622cf412dc6d9f586e
