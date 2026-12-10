@@ -175,6 +175,7 @@ class DocumentPreview extends StatefulWidget {
     this.passwordHint = 'Password',
     this.passwordIncorrectMessage = 'Incorrect password. Try again.',
     this.passwordSubmitLabel = 'Open',
+    this.passwordIcon,
     this.wrapSheetText = false,
     this.loadingBuilder,
     this.unavailableBuilder,
@@ -217,6 +218,9 @@ class DocumentPreview extends StatefulWidget {
   final String passwordHint;
   final String passwordIncorrectMessage;
   final String passwordSubmitLabel;
+
+  /// Icon of the password prompt; a lock in a circle by default.
+  final Widget? passwordIcon;
 
   /// Spreadsheets (XLSX, XLS, CSV): false shows each cell's full text on one line,
   /// with the sheet scrolling sideways; true wraps long text at 320px. Read once,
@@ -661,7 +665,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     return widget.passwordBuilder?.call(context, request) ??
         _PreviewMessage(
           theme: theme,
-          icon: _MessageIcon(Icons.lock_outline, theme),
+          icon: widget.passwordIcon ?? _MessageIcon(Icons.lock_outline, theme),
           title: widget.passwordTitle,
           subtitle: widget.passwordMessage,
           child: _PasswordForm(
@@ -669,6 +673,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
             hint: widget.passwordHint,
             incorrectMessage: widget.passwordIncorrectMessage,
             submitLabel: widget.passwordSubmitLabel,
+            theme: theme,
           ),
         );
   }
@@ -998,9 +1003,11 @@ class _PasswordForm extends StatefulWidget {
     required this.hint,
     required this.incorrectMessage,
     required this.submitLabel,
+    required this.theme,
   });
 
   final DocumentPasswordRequest request;
+  final DocumentPreviewTheme theme;
   final String hint;
   final String incorrectMessage;
   final String submitLabel;
@@ -1038,10 +1045,9 @@ class _PasswordFormState extends State<_PasswordForm> {
             enableSuggestions: false,
             textInputAction: TextInputAction.go,
             onSubmitted: (_) => _submit(),
-            decoration: InputDecoration(
+            decoration: (widget.theme.passwordFieldDecoration ?? const InputDecoration()).copyWith(
               labelText: widget.hint,
               errorText: widget.request.incorrect ? widget.incorrectMessage : null,
-              border: const OutlineInputBorder(),
               suffixIcon: IconButton(
                 icon: Icon(_obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                 onPressed: () => setState(() => _obscured = !_obscured),
@@ -1049,7 +1055,11 @@ class _PasswordFormState extends State<_PasswordForm> {
             ),
           ),
           const SizedBox(height: 12),
-          FilledButton(onPressed: _submit, child: Text(widget.submitLabel)),
+          FilledButton(
+            onPressed: _submit,
+            style: widget.theme.passwordButtonStyle,
+            child: Text(widget.submitLabel),
+          ),
         ],
       ),
     );
@@ -1086,10 +1096,7 @@ class _MessageIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        shape: BoxShape.circle,
-      ),
+      decoration: BoxDecoration(color: theme.iconBackgroundColor, shape: BoxShape.circle),
       child: Icon(icon, size: 32, color: theme.iconColor),
     );
   }

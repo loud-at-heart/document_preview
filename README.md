@@ -72,7 +72,7 @@ including those not drawn yet.
 ### Password-protected PDFs
 
 The preview asks for the password, says when it's wrong, and opens the PDF. Pass
-`password:` to try one first, `passwordBuilder:` for your own prompt, or the `password*`
+`password:` to try one first, `passwordBuilder:` for your own prompt, `passwordIcon:`, or the `password*`
 texts to translate the default one. `DocumentRenderer.renderPdf` and `searchPdf` throw
 `DocumentPasswordException` (`incorrect: true` for a wrong password).
 
@@ -92,8 +92,8 @@ ThemeData(extensions: const [
 ]);
 ```
 
-`DocumentPreviewTheme` also covers the spinner, titles and messages, icons, the page
-badge, scrollbar, page corners and shadow, and the thumbnail background. Replace whole
+`DocumentPreviewTheme` also covers the spinner, titles and messages, icons and their
+circle, the password field and button, the page badge, scrollbar, page corners and shadow, and the thumbnail background. Replace whole
 states with `loadingBuilder`, `unavailableBuilder`, `passwordBuilder` and
 `pageIndicatorBuilder` (return `SizedBox.shrink()` to hide the badge), and every text with
 the `loadingTitle`, `unavailableTitle`, ... parameters.

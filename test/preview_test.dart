@@ -189,6 +189,55 @@ void main() {
       expect(find.text('Öffnen'), findsOneWidget);
     });
 
+    testWidgets('the prompt follows DocumentPreviewTheme and passwordIcon', (tester) async {
+      final buttonStyle = FilledButton.styleFrom(backgroundColor: Colors.green);
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(file: Future.value(pdf), passwordIcon: const Icon(Icons.key)),
+          theme: ThemeData(
+            extensions: [
+              DocumentPreviewTheme(
+                iconBackgroundColor: Colors.red,
+                passwordFieldDecoration: const InputDecoration(
+                  filled: true,
+                  fillColor: Colors.amber,
+                ),
+                passwordButtonStyle: buttonStyle,
+                titleStyle: const TextStyle(color: Colors.purple),
+              ),
+            ],
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('Password required'));
+      expect(find.byIcon(Icons.key), findsOneWidget);
+      expect(find.byIcon(Icons.lock_outline), findsNothing);
+      final decoration = tester.widget<TextField>(find.byType(TextField)).decoration!;
+      expect(decoration.fillColor, Colors.amber);
+      expect(decoration.labelText, 'Password', reason: 'label still added');
+      expect(decoration.suffixIcon, isNotNull);
+      expect(tester.widget<FilledButton>(find.byType(FilledButton)).style, buttonStyle);
+      expect(tester.widget<Text>(find.text('Password required')).style!.color, Colors.purple);
+    });
+
+    testWidgets('icon background follows the theme', (tester) async {
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(file: Future.value(null)),
+          theme: ThemeData(
+            extensions: const [DocumentPreviewTheme(iconBackgroundColor: Colors.red)],
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.text('Preview not available'));
+      final circle = tester.widget<Container>(
+        find
+            .ancestor(of: find.byIcon(Icons.description_outlined), matching: find.byType(Container))
+            .first,
+      );
+      expect((circle.decoration! as BoxDecoration).color, Colors.red);
+    });
+
     test('renderPdf and searchPdf throw DocumentPasswordException', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       await expectLater(

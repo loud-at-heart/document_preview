@@ -28,6 +28,9 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
     this.highlightColor,
     this.currentHighlightColor,
     this.thumbnailBackgroundColor,
+    this.iconBackgroundColor,
+    this.passwordFieldDecoration,
+    this.passwordButtonStyle,
   });
 
   /// Behind the pages, and behind the loading and unavailable messages.
@@ -69,6 +72,18 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
   /// Frame around [DocumentThumbnail] images.
   final Color? thumbnailBackgroundColor;
 
+  /// Circle behind the icon of the unavailable and password states.
+  final Color? iconBackgroundColor;
+
+  /// Password field of the default prompt. Its label, error text and show/hide
+  /// button are added on top; anything unset follows the app's
+  /// [InputDecorationTheme] (an outlined field by default).
+  final InputDecoration? passwordFieldDecoration;
+
+  /// "Open" button of the default prompt, merged over the app's
+  /// [FilledButtonThemeData].
+  final ButtonStyle? passwordButtonStyle;
+
   /// The theme in effect at [context]: the [DocumentPreviewTheme] extension of the
   /// ambient [Theme], with every unset value filled in from its colour scheme.
   static DocumentPreviewTheme of(BuildContext context) {
@@ -107,6 +122,8 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
       highlightColor: const Color(0x66FFD600),
       currentHighlightColor: const Color(0x99FF8F00),
       thumbnailBackgroundColor: scheme.surfaceContainerHighest,
+      iconBackgroundColor: scheme.surfaceContainerHighest,
+      passwordFieldDecoration: const InputDecoration(border: OutlineInputBorder()),
     );
     final custom = theme.extension<DocumentPreviewTheme>();
     return custom == null ? defaults : defaults._overriddenBy(custom);
@@ -130,6 +147,9 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
     highlightColor: o.highlightColor ?? highlightColor,
     currentHighlightColor: o.currentHighlightColor ?? currentHighlightColor,
     thumbnailBackgroundColor: o.thumbnailBackgroundColor ?? thumbnailBackgroundColor,
+    iconBackgroundColor: o.iconBackgroundColor ?? iconBackgroundColor,
+    passwordFieldDecoration: o.passwordFieldDecoration ?? passwordFieldDecoration,
+    passwordButtonStyle: passwordButtonStyle?.merge(o.passwordButtonStyle) ?? o.passwordButtonStyle,
   );
 
   @override
@@ -150,6 +170,9 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
     Color? highlightColor,
     Color? currentHighlightColor,
     Color? thumbnailBackgroundColor,
+    Color? iconBackgroundColor,
+    InputDecoration? passwordFieldDecoration,
+    ButtonStyle? passwordButtonStyle,
   }) => DocumentPreviewTheme(
     backgroundColor: backgroundColor ?? this.backgroundColor,
     borderRadius: borderRadius ?? this.borderRadius,
@@ -167,6 +190,9 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
     highlightColor: highlightColor ?? this.highlightColor,
     currentHighlightColor: currentHighlightColor ?? this.currentHighlightColor,
     thumbnailBackgroundColor: thumbnailBackgroundColor ?? this.thumbnailBackgroundColor,
+    iconBackgroundColor: iconBackgroundColor ?? this.iconBackgroundColor,
+    passwordFieldDecoration: passwordFieldDecoration ?? this.passwordFieldDecoration,
+    passwordButtonStyle: passwordButtonStyle ?? this.passwordButtonStyle,
   );
 
   @override
@@ -197,6 +223,9 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
         other.thumbnailBackgroundColor,
         t,
       ),
+      iconBackgroundColor: Color.lerp(iconBackgroundColor, other.iconBackgroundColor, t),
+      passwordFieldDecoration: t < 0.5 ? passwordFieldDecoration : other.passwordFieldDecoration,
+      passwordButtonStyle: ButtonStyle.lerp(passwordButtonStyle, other.passwordButtonStyle, t),
     );
   }
 
@@ -228,7 +257,10 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
       other.scrollbarTrackColor == scrollbarTrackColor &&
       other.highlightColor == highlightColor &&
       other.currentHighlightColor == currentHighlightColor &&
-      other.thumbnailBackgroundColor == thumbnailBackgroundColor;
+      other.thumbnailBackgroundColor == thumbnailBackgroundColor &&
+      other.iconBackgroundColor == iconBackgroundColor &&
+      other.passwordFieldDecoration == passwordFieldDecoration &&
+      other.passwordButtonStyle == passwordButtonStyle;
 
   @override
   int get hashCode => Object.hash(
@@ -248,5 +280,8 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
     highlightColor,
     currentHighlightColor,
     thumbnailBackgroundColor,
+    iconBackgroundColor,
+    passwordFieldDecoration,
+    passwordButtonStyle,
   );
 }
