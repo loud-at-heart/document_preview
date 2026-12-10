@@ -35,8 +35,6 @@
     /* Search highlights; colours from Flutter's DocumentPreviewTheme. */
     mark.dp-hit { background: var(--dp-highlight, rgba(255, 214, 0, 0.4)); color: inherit; padding: 0; }
     mark.dp-hit.dp-current { background: var(--dp-current, rgba(255, 143, 0, 0.6)); }
-    .sheet td.dp-hit { background: var(--dp-highlight, rgba(255, 214, 0, 0.4)); }
-    .sheet td.dp-current { background: var(--dp-current, rgba(255, 143, 0, 0.6)); }
     /* Slides: fitted to the width between 16px gutters by pptx-renderer. */
     #pptx { margin: 12px 16px 0; }
   </style>
@@ -457,7 +455,8 @@
     };
   }
 
-  let hits = []; // DOM: [mark elements]; sheets: {state, r, c}; slides: pptx-renderer results
+  // Documents and slides: per match, its <mark>s; sheets: {state, r, c, k}, k-th match in the cell.
+  let hits = [];
   let currentHit = -1;
 
   // Highlights every match of query in the document; resolves to the match count.
@@ -466,7 +465,21 @@
     const match = matcher(query, caseSensitive, wholeWord);
     if (!query) return 0;
     if (pptxViewer) {
-      hits = pptxViewer.searchText(query, { matchCase: caseSensitive, wholeWord });
+      // Slides render as you scroll: count from pptx-renderer's index of every slide's
+      // text, and mark each slide's text as it is drawn.
+      slideMatch = match;
+      const perSlide = new Map();
+      for (const { slideIndex, text } of pptxViewer.getTextIndex()) {
+        for (const _ of match(text)) {
+          const k = perSlide.get(slideIndex) ?? 0;
+          perSlide.set(slideIndex, k + 1);
+          hits.push({ slide: slideIndex, k });
+        }
+      }
+      hits.sort((a, b) => a.slide - b.slide || a.k - b.k);
+      slideObserver ??= new MutationObserver(() => slideMatch && markSlides());
+      slideObserver.observe(document.getElementById('pptx'), { childList: true, subtree: true });
+      markSlides();
     } else if (sheetStates.length) {
       await sheetsReady;
       for (const state of sheetStates) searchSheet(state, match);
@@ -482,37 +495,46 @@
     if (!hit) return false;
     currentHit = index;
     document.querySelectorAll('.dp-current').forEach((el) => el.classList.remove('dp-current'));
-    if (pptxViewer) {
-      pptxViewer.clearSearchHighlights();
-      const css = getComputedStyle(document.documentElement);
-      await pptxViewer.highlightSearchResult(hit, {
-        scrollIntoView: { behavior: 'auto', block: 'center' },
-        borderColor: css.getPropertyValue('--dp-current').trim() || 'rgba(255, 143, 0, 0.6)',
-        backgroundColor: css.getPropertyValue('--dp-highlight').trim() || 'rgba(255, 214, 0, 0.4)',
-        boxShadow: 'none',
-      });
+    if (hit.slide !== undefined) {
+      await pptxViewer.prepareSearchHighlightTarget(hit.slide, { scrollIntoView: false });
+      markSlides();
+      const slide = document.querySelector(`#pptx [data-slide-index="${hit.slide}"]`);
+      const marks = slide?.dpMarks?.[hit.k] ?? [];
+      marks.forEach((mark) => mark.classList.add('dp-current'));
+      (marks[0] ?? slide)?.scrollIntoView({ block: 'center', inline: 'nearest' });
     } else if (Array.isArray(hit)) {
       hit.forEach((mark) => mark.classList.add('dp-current'));
       hit[0].scrollIntoView({ block: 'center', inline: 'nearest' });
     } else {
-      const cell = sheetCell(hit);
-      cell?.classList.add('dp-current');
-      cell?.scrollIntoView({ block: 'center', inline: 'center' });
+      const marks = sheetCell(hit)?.dpMarks?.[hit.k] ?? [];
+      marks.forEach((mark) => mark.classList.add('dp-current'));
+      marks[0]?.scrollIntoView({ block: 'center', inline: 'center' });
     }
     return true;
   }
 
   function clearSearch() {
-    pptxViewer?.clearSearchHighlights();
+    slideMatch = null;
+    slideObserver?.disconnect();
+    document.querySelectorAll('#pptx [data-slide-index]').forEach((slide) => delete slide.dpMarks);
     document.querySelectorAll('mark.dp-hit').forEach((mark) => {
       const parent = mark.parentNode;
       mark.replaceWith(...mark.childNodes);
       parent.normalize();
     });
     for (const state of sheetStates) state.hitsByRow = null;
-    document.querySelectorAll('td.dp-hit').forEach((td) => td.classList.remove('dp-hit', 'dp-current'));
     hits = [];
     currentHit = -1;
+  }
+
+  let slideMatch = null; // the search's matcher while one is shown on slides
+  let slideObserver = null;
+
+  // Marks the matches on slides drawn since the last call.
+  function markSlides() {
+    for (const slide of document.querySelectorAll('#pptx [data-slide-index]')) {
+      if (!slide.dpMarks && slide.textContent) slide.dpMarks = markText(slide, slideMatch);
+    }
   }
 
   // Wraps every match in the text under root in <mark>s; returns them per match. A match
@@ -555,6 +577,7 @@
   // Every cell of the sheet's data, drawn or not; counts each occurrence.
   function searchSheet(state, match) {
     state.hitsByRow = new Map();
+    state.match = match;
     const data = state.sheet['!data'] || [];
     const { s, e } = state.range;
     for (let r = s.r; r <= e.r; r++) {
@@ -564,7 +587,7 @@
         if (!row[c]) continue;
         const count = match(XLSX.utils.format_cell(row[c])).length;
         if (!count) continue;
-        for (let k = 0; k < count; k++) hits.push({ state, r, c });
+        for (let k = 0; k < count; k++) hits.push({ state, r, c, k });
         if (!state.hitsByRow.has(r)) state.hitsByRow.set(r, new Set());
         state.hitsByRow.get(r).add(c);
       }
@@ -581,7 +604,11 @@
     const { state, from } = table.chunk;
     if (!state.hitsByRow?.size) return;
     for (let r = from; r < from + CHUNK_ROWS; r++) {
-      for (const c of state.hitsByRow.get(r) ?? []) cellElement(table, r, c)?.classList.add('dp-hit');
+      for (const c of state.hitsByRow.get(r) ?? []) {
+        // The matched text is marked, as in documents, so "2 of 3" in one cell is visible.
+        const cell = cellElement(table, r, c);
+        if (cell) cell.dpMarks = markText(cell, state.match);
+      }
     }
   }
 

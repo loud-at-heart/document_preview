@@ -530,7 +530,9 @@ void main() {
   });
 
   group('DocumentSearchBar', () {
-    testWidgets('typing searches; shows the count; buttons step; close clears', (tester) async {
+    testWidgets('typing searches; counter; arrows and Enter step; menu options; close', (
+      tester,
+    ) async {
       native.protected = false;
       final controller = DocumentPreviewController();
       addTearDown(controller.dispose);
@@ -548,26 +550,35 @@ void main() {
         ),
       );
       await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      expect(find.text('Find in document'), findsOneWidget);
       await tester.enterText(find.byType(TextField), 'needle');
       await tester.pump(const Duration(milliseconds: 300)); // debounce
-      await _pumpUntil(tester, find.text('1 of 2'));
+      await _pumpUntil(tester, find.text('1/2'));
+      // The query stays readable: the counter is outside the field.
+      expect(tester.widget<TextField>(find.byType(TextField)).decoration!.suffixText, isNull);
       await tester.tap(find.byTooltip('Next match'));
       await tester.pump();
-      expect(find.text('2 of 2'), findsOneWidget);
+      expect(find.text('2/2'), findsOneWidget);
       await tester.tap(find.byTooltip('Previous match'));
       await tester.pump();
-      expect(find.text('1 of 2'), findsOneWidget);
+      expect(find.text('1/2'), findsOneWidget);
       await tester.testTextInput.receiveAction(TextInputAction.search);
       await tester.pump();
-      expect(find.text('2 of 2'), findsOneWidget, reason: 'enter goes to the next match');
+      expect(find.text('2/2'), findsOneWidget, reason: 'Enter goes to the next match');
 
-      await tester.tap(find.byTooltip('Whole words'));
-      await _pumpUntil(tester, find.text('1 of 2'));
+      await tester.tap(find.byTooltip('Search options'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Whole words'));
+      await _pumpUntil(tester, find.text('1/2'));
       expect(controller.wholeWord, isTrue);
+      expect(tester.widget<Badge>(find.byType(Badge)).isLabelVisible, isTrue);
 
       await tester.enterText(find.byType(TextField), 'hay');
       await tester.pump(const Duration(milliseconds: 300));
-      await _pumpUntil(tester, find.text('No matches'));
+      await _pumpUntil(tester, find.text('0/0'));
+      final theme = Theme.of(tester.element(find.byType(DocumentSearchBar)));
+      expect(tester.widget<Text>(find.text('0/0')).style!.color, theme.colorScheme.error);
+      expect(find.text('hay'), findsOneWidget, reason: 'query still visible');
       expect(
         tester
             .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.keyboard_arrow_down))
@@ -581,11 +592,32 @@ void main() {
       expect(controller.query, isEmpty);
     });
 
-    testWidgets('disabled until the document is searchable', (tester) async {
+    testWidgets('fits a phone app bar without squeezing the query', (tester) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
       final controller = DocumentPreviewController();
       addTearDown(controller.dispose);
-      await tester.pumpWidget(_app(DocumentSearchBar(controller: controller)));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            appBar: AppBar(
+              automaticallyImplyLeading: false,
+              title: DocumentSearchBar(controller: controller, onClose: () {}),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull, reason: 'no overflow');
+      expect(tester.getSize(find.byType(TextField)).width, greaterThan(120));
+    });
+
+    testWidgets('disabled until the document is searchable; options can be hidden', (tester) async {
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_app(DocumentSearchBar(controller: controller, showOptions: false)));
       expect(tester.widget<TextField>(find.byType(TextField)).enabled, isFalse);
+      expect(find.byTooltip('Search options'), findsNothing);
     });
   });
 

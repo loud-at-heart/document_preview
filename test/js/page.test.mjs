@@ -140,21 +140,22 @@ test('sheet search finds rows far beyond the drawn ones and draws their chunk', 
   assert.equal(await run(window, 'renderSheet(b64, 400)'), true);
   assert.equal(window.document.querySelectorAll('.sheet tr').length, 200); // first chunk only
   assert.equal(await run(window, 'searchDocument("needle", false, false)'), 3);
-  assert.equal(window.document.querySelectorAll('td.dp-hit').length, 1); // only row 5 is drawn
+  assert.equal(window.document.querySelectorAll('td mark.dp-hit').length, 1); // only row 5 is drawn
 
   await run(window, 'showMatch(2)'); // row 999: chunks 200-799 become blanks, 800-999 is drawn
-  const cell = window.document.querySelector('td.dp-current');
-  assert.equal(cell.textContent, 'needle');
-  assert.equal(cell.parentElement.cells[0].textContent, 'row 999');
-  assert.equal(window.scrolledTo, cell);
+  const mark = window.document.querySelector('td mark.dp-current');
+  assert.equal(mark.textContent, 'needle');
+  assert.equal(mark.closest('tr').cells[0].textContent, 'row 999');
+  assert.equal(window.scrolledTo, mark);
   const blanks = Array.from(window.document.querySelectorAll('.sheet > div')).filter((d) => d.chunk);
   assert.deepEqual(blanks.map((d) => d.chunk.from), [200, 400, 600]);
 
   await run(window, 'showMatch(1)'); // row 450: its blank becomes a table
-  assert.equal(window.document.querySelector('td.dp-current').parentElement.cells[0].textContent, 'row 450');
-  assert.equal(window.document.querySelectorAll('td.dp-current').length, 1);
+  assert.equal(window.document.querySelector('mark.dp-current').closest('tr').cells[0].textContent, 'row 450');
+  assert.equal(window.document.querySelectorAll('.dp-current').length, 1);
   run(window, 'clearSearch()');
-  assert.equal(window.document.querySelectorAll('td.dp-hit, td.dp-current').length, 0);
+  assert.equal(window.document.querySelectorAll('mark').length, 0);
+  assert.equal(window.document.querySelector('[id="sjs-B451"]').innerHTML, 'needle', 'cell restored');
 });
 
 test('sheet search covers every sheet in order and counts repeats in a cell', async () => {
@@ -166,8 +167,25 @@ test('sheet search covers every sheet in order and counts repeats in a cell', as
     JSON.parse(run(window, 'JSON.stringify(hits.map((h) => [sheetStates.indexOf(h.state), h.r, h.c]))')),
     [[0, 0, 1], [0, 0, 1], [1, 0, 0]],
   );
+  // Two matches in one cell: each is its own mark, and the current one stands out.
+  await run(window, 'showMatch(1)');
+  const cell = window.document.querySelector('[id="sjs-B1"]');
+  assert.equal(cell.innerHTML, '<mark class="dp-hit">b</mark> <mark class="dp-hit dp-current">b</mark>');
   await run(window, 'showMatch(2)');
-  assert.equal(window.document.querySelector('td.dp-current').closest('.sheet').querySelector('h3').textContent, 'Two');
+  assert.equal(window.document.querySelector('mark.dp-current').closest('.sheet').querySelector('h3').textContent, 'Two');
+  assert.equal(window.document.querySelectorAll('.dp-current').length, 1);
+});
+
+test('header row matches are marked like any other cell', async () => {
+  const window = await openPage();
+  window.b64 = workbookBase64({ S: [['Name', 'Role'], ['Jane', 'Engineer']] });
+  await run(window, 'renderSheet(b64, 400)');
+  assert.equal(await run(window, 'searchDocument("e", false, false)'), 6);
+  assert.deepEqual(
+    Array.from(window.document.querySelectorAll('mark.dp-hit'), (m) => m.closest('td').textContent),
+    ['Name', 'Role', 'Jane', 'Engineer', 'Engineer', 'Engineer'],
+  );
+  assert.ok(window.document.querySelector('mark.dp-hit').closest('tr').classList.contains('head'));
 });
 
 test('sheet search sees formatted values (dates, numbers)', async () => {

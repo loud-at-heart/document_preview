@@ -56,7 +56,8 @@ Pinch or double-tap to zoom. Links tapped inside a document open in the system b
 ```dart
 final search = DocumentPreviewController(); // dispose it with your State
 
-AppBar(title: DocumentSearchBar(controller: search)); // field, "3 of 12", ↑ ↓, Aa, whole word
+// Find bar like a browser's: [query] 3/12 | ↑ ↓ ⋮ ✕ (⋮: match case, whole words).
+AppBar(automaticallyImplyLeading: false, title: DocumentSearchBar(controller: search, onClose: ...));
 DocumentPreview(file: file, controller: search);
 
 // Or drive it yourself:
@@ -66,7 +67,7 @@ search.matchCount; search.currentMatch; search.next(); search.previous(); search
 
 Every match is highlighted and the current one is scrolled into view. The query is
 literal text, case-insensitive by default. Long PDFs are searched in batches: the count
-grows (shown as "12+") until `isSearching` is false. Spreadsheets search every row,
+grows (shown as "3/12+") until `isSearching` is false. Spreadsheets search every row,
 including those not drawn yet.
 
 ### Password-protected PDFs

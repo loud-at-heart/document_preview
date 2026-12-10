@@ -93,6 +93,8 @@ class _PreviewScreenState extends State<_PreviewScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
+        // Searching: the find bar takes the whole width, its ✕ goes back.
+        automaticallyImplyLeading: !_searching,
         title: _searching
             ? DocumentSearchBar(
                 controller: _search,

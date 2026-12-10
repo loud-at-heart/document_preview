@@ -524,11 +524,10 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       }
       return onCount(matches.length, done: true);
     }
-    final web = _webController;
-    if (_isWebDocument && web != null) {
-      final result = await web.callAsyncJavaScript(
-        functionBody: 'return await searchDocument(query, caseSensitive, wholeWord);',
-        arguments: {'query': query, 'caseSensitive': caseSensitive, 'wholeWord': wholeWord},
+    if (_isWebDocument) {
+      final result = await _callPage(
+        'return await searchDocument(query, caseSensitive, wholeWord);',
+        {'query': query, 'caseSensitive': caseSensitive, 'wholeWord': wholeWord},
       );
       if (!mounted || generation != _searchGeneration) return;
       if (result?.error != null) logPreview('Search failed: ${result?.error}');
@@ -537,13 +536,28 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     onCount(0, done: true);
   }
 
+  Future<void> _pageCalls = Future.value();
+
+  /// Runs [body] in the bundled page after every earlier call has finished. Android's
+  /// WebView doesn't keep the order of separate calls: a clear sent before a search
+  /// could land after it and wipe its highlights.
+  Future<CallAsyncJavaScriptResult?> _callPage(
+    String body, [
+    Map<String, dynamic> args = const {},
+  ]) {
+    final call = _pageCalls.then(
+      (_) => _webController!
+          .callAsyncJavaScript(functionBody: body, arguments: args)
+          .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e')),
+    );
+    _pageCalls = call;
+    return call;
+  }
+
   @override
   Future<void> showMatch(int index) async {
     if (_isWebDocument) {
-      await _webController!.callAsyncJavaScript(
-        functionBody: 'return await showMatch(index);',
-        arguments: {'index': index},
-      );
+      await _callPage('return await showMatch(index);', {'index': index});
       return;
     }
     setState(() => _currentMatch = index);
@@ -565,7 +579,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   @override
   void clearMatches() {
     _searchGeneration++;
-    if (_isWebDocument) _webController!.evaluateJavascript(source: 'clearSearch()');
+    if (_isWebDocument) _callPage('clearSearch();');
     if (!mounted) return;
     setState(() {
       _pdfMatches = const [];
