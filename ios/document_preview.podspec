@@ -4,7 +4,7 @@
 #
 Pod::Spec.new do |s|
   s.name             = 'document_preview'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0'
   s.summary          = 'Offline document preview for Flutter: PDF via the OS renderer (PdfRenderer/PDFKit), DOCX and RTF via bundled JS in a WebView, with first-page thumbnails.'
   s.description      = <<-DESC
 Offline document preview for Flutter: PDF via the OS renderer (PdfRenderer/PDFKit), DOCX and RTF via bundled JS in a WebView, with first-page thumbnails.

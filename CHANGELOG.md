@@ -1,4 +1,4 @@
-## Unreleased
+## 0.2.0
 
 * Whole documents: every PDF page and every spreadsheet row is shown (was 10 pages /
   1000 rows). PDF pages render in batches as you scroll, keeping at most 40 in memory.
