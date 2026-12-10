@@ -108,7 +108,8 @@ void main() {
       expect(find.text('Incorrect password. Try again.'), findsNothing);
 
       await tester.enterText(find.byType(TextField), 'wrong');
-      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle(); // the arrow animates in
+      await tester.tap(find.byTooltip('Open'));
       await _pumpUntil(tester, find.text('Incorrect password. Try again.'));
 
       await tester.enterText(find.byType(TextField), 'secret');
@@ -129,7 +130,14 @@ void main() {
       await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf))));
       await _pumpUntil(tester, find.text('Password required'));
       final renders = native.calls.length;
-      await tester.tap(find.text('Open'));
+      expect(find.byTooltip('Open'), findsNothing, reason: 'arrow only once typed');
+      await tester.enterText(find.byType(TextField), 'x');
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Open'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '');
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Open'), findsNothing, reason: 'hidden again when cleared');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
       await tester.pump();
       expect(native.calls.length, renders);
       expect(find.text('Password required'), findsOneWidget);
@@ -186,11 +194,13 @@ void main() {
       await _pumpUntil(tester, find.text('Geschützt'));
       expect(find.text('Passwort eingeben'), findsOneWidget);
       expect(find.text('Passwort'), findsOneWidget);
-      expect(find.text('Öffnen'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), 'x');
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Öffnen'), findsOneWidget, reason: 'the arrow button');
     });
 
     testWidgets('the prompt follows DocumentPreviewTheme and passwordIcon', (tester) async {
-      final buttonStyle = FilledButton.styleFrom(backgroundColor: Colors.green);
+      final buttonStyle = IconButton.styleFrom(backgroundColor: Colors.green);
       await tester.pumpWidget(
         _app(
           DocumentPreview(file: Future.value(pdf), passwordIcon: const Icon(Icons.key)),
@@ -216,7 +226,13 @@ void main() {
       expect(decoration.fillColor, Colors.amber);
       expect(decoration.labelText, 'Password', reason: 'label still added');
       expect(decoration.suffixIcon, isNotNull);
-      expect(tester.widget<FilledButton>(find.byType(FilledButton)).style, buttonStyle);
+      await tester.enterText(find.byType(TextField), 'x');
+      await tester.pumpAndSettle();
+      final submit = find.ancestor(
+        of: find.byIcon(Icons.arrow_forward),
+        matching: find.byType(IconButton),
+      );
+      expect(tester.widget<IconButton>(submit).style, buttonStyle);
       expect(tester.widget<Text>(find.text('Password required')).style!.color, Colors.purple);
     });
 

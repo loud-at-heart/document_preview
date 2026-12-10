@@ -217,7 +217,8 @@ class DocumentPreview extends StatefulWidget {
   /// Note above the text-only fallback (legacy DOC/PPT on Android, failed renders).
   final String textOnlyLabel;
 
-  /// Texts of the password prompt.
+  /// Texts of the password prompt; [passwordSubmitLabel] is the arrow button's
+  /// tooltip and screen-reader label.
   final String passwordTitle;
   final String passwordMessage;
   final String passwordHint;
@@ -1051,33 +1052,57 @@ class _PasswordFormState extends State<_PasswordForm> {
 
   @override
   Widget build(BuildContext context) {
+    final field = TextField(
+      controller: _text,
+      obscureText: _obscured,
+      autocorrect: false,
+      enableSuggestions: false,
+      // The keyboard's action key submits, same as the arrow.
+      textInputAction: TextInputAction.go,
+      onSubmitted: (_) => _submit(),
+      decoration: (widget.theme.passwordFieldDecoration ?? const InputDecoration()).copyWith(
+        labelText: widget.hint,
+        errorText: widget.request.incorrect ? widget.incorrectMessage : null,
+        suffixIcon: IconButton(
+          icon: Icon(_obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+          onPressed: () => setState(() => _obscured = !_obscured),
+        ),
+      ),
+    );
     return ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 320),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          TextField(
-            controller: _text,
-            obscureText: _obscured,
-            autocorrect: false,
-            enableSuggestions: false,
-            textInputAction: TextInputAction.go,
-            onSubmitted: (_) => _submit(),
-            decoration: (widget.theme.passwordFieldDecoration ?? const InputDecoration()).copyWith(
-              labelText: widget.hint,
-              errorText: widget.request.incorrect ? widget.incorrectMessage : null,
-              suffixIcon: IconButton(
-                icon: Icon(_obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined),
-                onPressed: () => setState(() => _obscured = !_obscured),
+          Expanded(child: field),
+          // Submit, beside the field: slides in once something is typed.
+          ListenableBuilder(
+            listenable: _text,
+            builder: (context, _) => AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: ScaleTransition(scale: animation, child: child),
+                ),
+                child: _text.text.isEmpty
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        // Centred on the 56 dp field.
+                        padding: const EdgeInsetsDirectional.only(start: 8, top: 4),
+                        child: IconButton.filled(
+                          tooltip: widget.submitLabel,
+                          iconSize: 24,
+                          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+                          icon: const Icon(Icons.arrow_forward),
+                          style: widget.theme.passwordButtonStyle,
+                          onPressed: _submit,
+                        ),
+                      ),
               ),
             ),
-          ),
-          const SizedBox(height: 12),
-          FilledButton(
-            onPressed: _submit,
-            style: widget.theme.passwordButtonStyle,
-            child: Text(widget.submitLabel),
           ),
         ],
       ),

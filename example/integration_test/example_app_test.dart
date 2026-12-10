@@ -38,6 +38,9 @@ void main() {
     // Bottom sheet mode, then the first PDF.
     await tester.tap(find.text('Bottom sheet'));
     await tester.pumpAndSettle();
+    // Small screens (CI's emulator): the card can start below the fold.
+    await tester.ensureVisible(find.text('sample.pdf'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('sample.pdf'));
     await pumpUntil(tester, find.textContaining('PDF ·'));
 
@@ -77,7 +80,9 @@ void main() {
 
     // Unlocked: both appear.
     await tester.enterText(find.byType(TextField), 'secret');
-    await tester.tap(find.text('Open'));
+    await tester.testTextInput.receiveAction(
+      TextInputAction.go,
+    ); // keyboard action
     await pumpUntil(tester, find.byTooltip('Search in document'));
     expect(find.byTooltip('How to zoom'), findsOneWidget);
 
@@ -90,10 +95,13 @@ void main() {
     await pumpUntil(tester, find.text('Password required'));
     expect(find.byTooltip('Search'), findsNothing);
     await tester.enterText(find.byType(TextField), 'secret');
-    await tester.tap(find.text('Open'));
+    await tester.testTextInput.receiveAction(
+      TextInputAction.go,
+    ); // keyboard action
     await pumpUntil(tester, find.byTooltip('Search'));
 
     await tester.tap(find.byTooltip('Back'));
-    await pumpUntil(tester, find.text('Open in'));
+    await pumpUntil(tester, find.byTooltip('Back'), gone: true);
+    expect(find.text('sample.pdf'), findsOneWidget); // back on the gallery
   });
 }

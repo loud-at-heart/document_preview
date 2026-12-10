@@ -136,7 +136,9 @@ void main() {
           () => find.text('Password required').evaluate().isNotEmpty,
         );
         await tester.enterText(find.byType(TextField), 'secret');
-        await tester.tap(find.text('Open'));
+        await tester.testTextInput.receiveAction(
+          TextInputAction.go,
+        ); // keyboard action
         await _waitFor(tester, () => controller.canSearch);
         await tester.runAsync(() => controller.search('Engineer'));
         await _waitFor(tester, () => !controller.isSearching);

@@ -80,8 +80,8 @@ class DocumentPreviewTheme extends ThemeExtension<DocumentPreviewTheme> with Dia
   /// [InputDecorationTheme] (an outlined field by default).
   final InputDecoration? passwordFieldDecoration;
 
-  /// "Open" button of the default prompt, merged over the app's
-  /// [FilledButtonThemeData].
+  /// Round arrow (submit) button at the end of the default prompt's field: an
+  /// [IconButton.filled], merged over the app's [IconButtonThemeData].
   final ButtonStyle? passwordButtonStyle;
 
   /// The theme in effect at [context]: the [DocumentPreviewTheme] extension of the
