@@ -37,6 +37,7 @@ jobs:
   # (native renderer and the pdf.js path).
   android:
     runs-on: ubuntu-latest
+    timeout-minutes: 45 # a hung emulator fails fast, not after GitHub's 6 h
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
@@ -62,7 +63,10 @@ jobs:
           arch: x86_64
           target: google_apis
           working-directory: example
-          script: flutter test integration_test
+          # One file per run, each capped at 10 min and retried once: on the CI
+          # emulator the tool can hang waiting for the app between files. (The
+          # runner executes each script line on its own, hence one line.)
+          script: for f in integration_test/*_test.dart; do timeout 600 flutter test "$f" || timeout 600 flutter test "$f" || exit 1; done
 
   ios:
     runs-on: macos-latest
