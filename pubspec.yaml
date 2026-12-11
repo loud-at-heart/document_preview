@@ -9,6 +9,23 @@ topics:
   - docx
   - excel
   - document-viewer
+screenshots:
+  - description: "Samples gallery: PDF, Word, Excel, PowerPoint, CSV and RTF previews with first-page thumbnails, rendered offline on the device."
+    path: screenshots/01_gallery.png
+  - description: "Browsing formats in a bottom-sheet preview: PDF, password-protected PDF and Word."
+    path: screenshots/07_browse.gif
+  - description: "Search in any format: live highlights, match count and next/previous."
+    path: screenshots/08_search.gif
+  - description: "Search highlights in a Word document, with the current match emphasised."
+    path: screenshots/03_search.png
+  - description: "Password-protected PDF: a themable password prompt."
+    path: screenshots/05_password.png
+  - description: "Excel workbook: every sheet as a table."
+    path: screenshots/04_spreadsheet.png
+  - description: "PowerPoint slides in dark mode: the preview follows the app theme."
+    path: screenshots/06_dark_slides.png
+  - description: "Preview in a modal bottom sheet, with file details, search and full-screen actions."
+    path: screenshots/02_bottom_sheet.png
 
 environment:
   sdk: ^3.12.0
