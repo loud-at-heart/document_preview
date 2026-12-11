@@ -700,6 +700,12 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
 
   Widget _buildWebView() {
     final (:file, :bytes) = _webViewFile!;
+    // WKWebView draws DOC/PPT as black text with no page behind it: on white
+    // paper, as every other format, or it is unreadable in dark mode.
+    return ColoredBox(color: Colors.white, child: _buildNativeFileWebView(file, bytes));
+  }
+
+  Widget _buildNativeFileWebView(File file, Uint8List bytes) {
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri.uri(file.uri)),
       initialSettings: InAppWebViewSettings(
