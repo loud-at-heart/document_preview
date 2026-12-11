@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a format, option or improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What do you want to do?
+      description: The problem or use case, not just the solution.
+      placeholder: Our users open 200-page contracts and need to jump to a clause.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How should it work?
+      description: API or UI you have in mind, if any.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you've tried

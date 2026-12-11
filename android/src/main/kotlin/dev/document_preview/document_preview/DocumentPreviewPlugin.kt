@@ -1,11 +1,15 @@
 package dev.document_preview.document_preview
 
+import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.pdf.LoadParams
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.ext.SdkExtensions
 import android.util.Log
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -15,10 +19,18 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * Renders the pages of a local PDF to JPEG bytes with the platform [PdfRenderer], so the
- * preview needs no PDF package. `renderPdf(path, width, firstPage, maxPages)` resolves
- * with `{pageCount, pages, aspectRatios}` for that run of pages, or null when the file can't be rendered (corrupt, password
- * protected...). Dart side: DocumentRenderer in lib/src/renderer.dart.
+ * PDFs through the platform [PdfRenderer], so the package needs no PDF engine of its own.
+ *
+ * - `capabilities()` -> `{password, search}`: whether this device's renderer can open
+ *   password-protected PDFs and search text (Android 15+, or 12+ with SDK extension 13).
+ * - `renderPdf(path, width, firstPage, maxPages, password)` -> `{pageCount, pages,
+ *   aspectRatios}` for that run of pages, as JPEGs.
+ * - `searchPdf(path, password, query, caseSensitive, wholeWord, firstPage, maxPages)` ->
+ *   `{pageCount, matches: [{page, rects}]}`; rects are flat `[left, top, right, bottom, ...]`
+ *   fractions of the page.
+ *
+ * Protected files fail with `PASSWORD_REQUIRED` or `PASSWORD_INCORRECT`; other failures
+ * resolve to null. Dart side: lib/src/renderer.dart.
  */
 class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
@@ -36,47 +48,113 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
-        if (call.method != "renderPdf") return result.notImplemented()
+        when (call.method) {
+            "capabilities" -> return result.success(mapOf("password" to modern, "search" to modern))
+            "renderPdf", "searchPdf" -> {}
+            else -> return result.notImplemented()
+        }
         val path = call.argument<String>("path")
             ?: return result.error("INVALID_ARGS", "path is required", null)
-        val width = (call.argument<Int>("width") ?: DEFAULT_WIDTH).coerceIn(1, MAX_WIDTH)
+        val password = call.argument<String>("password")
         val firstPage = (call.argument<Int>("firstPage") ?: 0).coerceAtLeast(0)
         val maxPages = (call.argument<Int>("maxPages") ?: DEFAULT_PAGES).coerceAtLeast(1)
 
         executor.execute {
-            val rendered = try {
-                render(File(path), width, firstPage, maxPages)
+            fun reply(block: () -> Unit) = mainHandler.post(block)
+            try {
+                val value = if (call.method == "renderPdf") {
+                    val width = (call.argument<Int>("width") ?: DEFAULT_WIDTH).coerceIn(1, MAX_WIDTH)
+                    render(File(path), password, width, firstPage, maxPages)
+                } else {
+                    if (!modern) throw UnsupportedOperationException("PDF search needs Android 15+")
+                    search(
+                        File(path), password, call.argument<String>("query") ?: "",
+                        call.argument<Boolean>("caseSensitive") ?: false,
+                        call.argument<Boolean>("wholeWord") ?: false, firstPage, maxPages,
+                    )
+                }
+                reply { result.success(value) }
+            } catch (e: SecurityException) {
+                // Protected: missing or wrong password (or this renderer can't take one).
+                val code = if (password.isNullOrEmpty()) "PASSWORD_REQUIRED" else "PASSWORD_INCORRECT"
+                reply { result.error(code, e.message, null) }
+            } catch (e: UnsupportedOperationException) {
+                reply { result.error("UNSUPPORTED", e.message, null) }
             } catch (e: Exception) {
-                Log.w(TAG, "Unable to render $path", e)
-                null
+                Log.w(TAG, "Unable to ${call.method} $path", e)
+                reply { result.success(null) }
             }
-            mainHandler.post { result.success(rendered) }
         }
     }
 
-    // ponytail: reopens the file per call; cache the renderer if batch latency shows up.
-    private fun render(file: File, width: Int, firstPage: Int, maxPages: Int): Map<String, Any> =
+    @SuppressLint("NewApi") // LoadParams only when `modern`
+    private fun <T> open(file: File, password: String?, block: (PdfRenderer) -> T): T =
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-            PdfRenderer(fd).use { renderer ->
-                val end = minOf(renderer.pageCount, firstPage + maxPages)
-                val aspectRatios = mutableListOf<Double>()
-                val pages = (firstPage until end).map { index ->
-                    renderer.openPage(index).use { page ->
-                        aspectRatios.add(page.height.toDouble() / page.width)
-                        val height = width * page.height / page.width
-                        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(Color.WHITE) // PDFs are transparent by default
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        ByteArrayOutputStream().use { out ->
-                            bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
-                            bitmap.recycle()
-                            out.toByteArray()
-                        }
+            val renderer = if (modern && !password.isNullOrEmpty()) {
+                PdfRenderer(fd, LoadParams.Builder().setPassword(password).build())
+            } else {
+                PdfRenderer(fd)
+            }
+            renderer.use(block)
+        }
+
+    // ponytail: reopens the file per call; cache the renderer if batch latency shows up.
+    private fun render(file: File, password: String?, width: Int, firstPage: Int, maxPages: Int): Map<String, Any> =
+        open(file, password) { renderer ->
+            val end = minOf(renderer.pageCount, firstPage + maxPages)
+            val aspectRatios = mutableListOf<Double>()
+            val pages = (firstPage until end).map { index ->
+                renderer.openPage(index).use { page ->
+                    aspectRatios.add(page.height.toDouble() / page.width)
+                    val height = width * page.height / page.width
+                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    bitmap.eraseColor(Color.WHITE) // PDFs are transparent by default
+                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    ByteArrayOutputStream().use { out ->
+                        bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                        bitmap.recycle()
+                        out.toByteArray()
                     }
                 }
-                mapOf("pageCount" to renderer.pageCount, "pages" to pages, "aspectRatios" to aspectRatios)
+            }
+            mapOf("pageCount" to renderer.pageCount, "pages" to pages, "aspectRatios" to aspectRatios)
+        }
+
+    /**
+     * Matches are found in the page text with the same rules as the Dart, Swift and JS
+     * sides ([findMatches]); the renderer's own search only supplies their rectangles,
+     * looked up by start index.
+     */
+    @SuppressLint("NewApi") // only when `modern`
+    private fun search(
+        file: File, password: String?, query: String, caseSensitive: Boolean, wholeWord: Boolean,
+        firstPage: Int, maxPages: Int,
+    ): Map<String, Any> = open(file, password) { renderer ->
+        val end = minOf(renderer.pageCount, firstPage + maxPages)
+        val matches = mutableListOf<Map<String, Any>>()
+        for (index in firstPage until end) {
+            renderer.openPage(index).use { page ->
+                val text = page.textContents.joinToString("") { it.text ?: "" }
+                val found = findMatches(text, query, caseSensitive, wholeWord)
+                if (found.isEmpty()) return@use
+                val boundsByStart = HashMap<Int, List<android.graphics.RectF>>()
+                for (variant in found.map { text.substring(it.first, it.last + 1) }.toSet()) {
+                    for (bounds in page.searchText(variant)) {
+                        boundsByStart.putIfAbsent(bounds.textStartIndex, bounds.bounds)
+                    }
+                }
+                val w = page.width.toDouble()
+                val h = page.height.toDouble()
+                for (range in found) {
+                    val rects = boundsByStart[range.first].orEmpty().flatMap {
+                        listOf(it.left / w, it.top / h, it.right / w, it.bottom / h)
+                    }
+                    matches.add(mapOf("page" to index, "rects" to rects))
+                }
             }
         }
+        mapOf("pageCount" to renderer.pageCount, "matches" to matches)
+    }
 
     companion object {
         private const val CHANNEL = "document_preview"
@@ -85,5 +163,28 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         private const val MAX_WIDTH = 1440
         private const val DEFAULT_PAGES = 10
         private const val JPEG_QUALITY = 90
+
+        /** Renderer with passwords and text search: Android 15, or 12+ with SDK extension 13. */
+        val modern: Boolean =
+            Build.VERSION.SDK_INT >= 35 ||
+                (Build.VERSION.SDK_INT >= 30 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 13)
+
+        private fun isWordChar(c: Char) = c.isLetterOrDigit() || c == '_'
+
+        /**
+         * Non-overlapping matches of [query] in [text], as index ranges. Same rules on every
+         * platform: case-insensitive unless [caseSensitive]; with [wholeWord], the match must
+         * not touch a letter, digit or underscore on either side.
+         */
+        fun findMatches(text: String, query: String, caseSensitive: Boolean, wholeWord: Boolean): List<IntRange> {
+            if (query.isEmpty()) return emptyList()
+            val options = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
+            return Regex(Regex.escape(query), options).findAll(text).map { it.range }.filter { r ->
+                !wholeWord || (
+                    (r.first == 0 || !isWordChar(text[r.first - 1])) &&
+                        (r.last + 1 >= text.length || !isWordChar(text[r.last + 1]))
+                    )
+            }.toList()
+        }
     }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,23 +8,24 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'pdf_source.dart';
 import 'renderer.dart';
+import 'search.dart';
 import 'text.dart';
+import 'theme.dart';
 
-// Default look; also baked into assets/document_preview.html (#F7F8FA, shadow colour).
-const _background = Color(0xFFF7F8FA);
-const _thumbnailBackground = Color(0xFFD2D1D6);
+part 'controller.dart';
+
+// Text of the text-only page, which is white paper in light and dark themes.
 const _ink = Color(0xFF17142A);
 const _inkSecondary = Color(0xFF59566C);
-const _scrollThumb = Color(0xFFA5A3AE);
-const _scrollTrack = Color(0xFFE7E7EA);
 const _doubleTapZoom = 2.5;
 
 /// First-page thumbnail of a document (PDF natively; DOCX, RTF, XLSX, XLS, CSV and
 /// PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS). Shows
 /// [fallback] while loading and whenever no thumbnail can be made (DOC/PPT on
-/// Android, load or render failure). Key it by file
-/// so it reloads on change.
+/// Android, a protected PDF without its [password], load or render failure). Key it
+/// by file so it reloads on change.
 class DocumentThumbnail extends StatefulWidget {
   const DocumentThumbnail({
     super.key,
@@ -31,6 +33,7 @@ class DocumentThumbnail extends StatefulWidget {
     required this.fallback,
     this.size = const Size(66, 90),
     this.spacing = 12,
+    this.password,
   });
 
   /// Called once to get the local file.
@@ -43,6 +46,9 @@ class DocumentThumbnail extends StatefulWidget {
 
   /// Gap after the thumbnail, so the fallback keeps its own spacing.
   final double spacing;
+
+  /// Opens a password-protected PDF; without it such PDFs show [fallback].
+  final String? password;
 
   @override
   State<DocumentThumbnail> createState() => _DocumentThumbnailState();
@@ -67,7 +73,17 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
     if (!mounted || file == null) return;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     final width = (widget.size.width * dpr).round();
-    final rendered = await DocumentRenderer.renderPdf(file, width: width, maxPages: 1);
+    final PdfPages? rendered;
+    try {
+      rendered = await DocumentRenderer.renderPdf(
+        file,
+        width: width,
+        maxPages: 1,
+        password: widget.password,
+      );
+    } on DocumentPasswordException {
+      return; // protected: keeps the fallback
+    }
     final page =
         rendered?.pages.first ??
         await DocumentRenderer.snapshotDocument(file) ??
@@ -86,10 +102,15 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
         height: widget.size.height,
         padding: const EdgeInsets.all(3),
         decoration: BoxDecoration(
-          color: _thumbnailBackground,
+          color: DocumentPreviewTheme.of(context).thumbnailBackgroundColor,
           borderRadius: BorderRadius.circular(2),
         ),
-        child: Image.memory(page, fit: BoxFit.cover, alignment: Alignment.topCenter),
+        // Fit to the width, top first, on white paper: a short document's snapshot is
+        // wide and short, and covering the box would blow it up to a few words.
+        child: ColoredBox(
+          color: Colors.white,
+          child: Image.memory(page, fit: BoxFit.fitWidth, alignment: Alignment.topCenter),
+        ),
       ),
     );
   }
@@ -114,81 +135,148 @@ int currentDocumentPage({
   return page.clamp(1, pageCount);
 }
 
-/// Scrollable preview of a local document, with loading, loaded and
-/// "Preview not available" states.
+/// A protected PDF asking for its password; given to [DocumentPreview.passwordBuilder].
+@immutable
+class DocumentPasswordRequest {
+  const DocumentPasswordRequest({required this.incorrect, required this.submit});
+
+  /// The last password tried was wrong.
+  final bool incorrect;
+
+  /// Opens the PDF with [password]; the preview shows loading, then the document or
+  /// the prompt again.
+  final void Function(String password) submit;
+}
+
+/// Scrollable preview of a local document, with loading, loaded, password and
+/// "Preview not available" states. Search it with a [DocumentPreviewController].
 ///
 /// | Format | Rendered by |
 /// |---|---|
-/// | PDF | OS renderer ([DocumentRenderer]), pages in a Flutter ListView |
+/// | PDF | OS renderer ([DocumentRenderer]), pages in a Flutter ListView; pdf.js for protected PDFs before Android 15 |
 /// | DOCX/DOCM, RTF | docx-preview / rtf.js in a WebView; text fallback |
 /// | XLSX/XLSM, XLS, CSV/TSV | SheetJS in a WebView (values and merges, no styles) |
 /// | PPTX/PPTM | pptx-renderer in a WebView |
 /// | DOC, PPT | iOS: WKWebView (native Office rendering). Android: text only |
+///
+/// Colours and text styles come from [DocumentPreviewTheme], which follows the app's
+/// theme; the builders replace whole states.
 class DocumentPreview extends StatefulWidget {
   const DocumentPreview({
     super.key,
     required this.file,
+    this.controller,
+    this.password,
     this.onLoadingDone,
-    this.accentColor = const Color(0xFF6E00BE),
+    this.accentColor,
     this.loadingTitle = 'Generating preview...',
     this.loadingMessage = 'This usually takes a few seconds.',
     this.unavailableTitle = 'Preview not available',
     this.unavailableMessage = "We can't show a preview of this file.",
     this.unavailableIcon,
     this.textOnlyLabel = 'Text-only preview: formatting and images are not shown.',
+    this.passwordTitle = 'Password required',
+    this.passwordMessage = 'This PDF is protected. Enter its password to open it.',
+    this.passwordHint = 'Password',
+    this.passwordIncorrectMessage = 'Incorrect password. Try again.',
+    this.passwordSubmitLabel = 'Open',
+    this.passwordIcon,
     this.wrapSheetText = false,
+    this.loadingBuilder,
+    this.unavailableBuilder,
+    this.passwordBuilder,
+    this.pageIndicatorBuilder,
   });
 
   /// Resolves to the file to preview; null shows "Preview not available".
   /// Create it once (e.g. in initState), not in build.
   final Future<File?> file;
 
-  /// Called once the preview has either loaded or turned out unavailable.
+  /// Searches the document; see [DocumentSearchBar] for a ready-made search UI.
+  final DocumentPreviewController? controller;
+
+  /// Password of a protected PDF, tried first. When it's missing or wrong, the
+  /// preview asks for it ([passwordBuilder]).
+  final String? password;
+
+  /// Called once the preview has loaded, turned out unavailable, or is asking for a
+  /// password.
   final VoidCallback? onLoadingDone;
 
-  /// Colour of the loading spinner.
-  final Color accentColor;
+  /// Colour of the loading spinner; overrides [DocumentPreviewTheme.progressColor].
+  final Color? accentColor;
 
   final String loadingTitle;
   final String loadingMessage;
   final String unavailableTitle;
   final String unavailableMessage;
 
-  /// Icon of the unavailable state; a document icon in a white circle by default.
+  /// Icon of the unavailable state; a document icon in a circle by default.
   final Widget? unavailableIcon;
 
   /// Note above the text-only fallback (legacy DOC/PPT on Android, failed renders).
   final String textOnlyLabel;
+
+  /// Texts of the password prompt; [passwordSubmitLabel] is the arrow button's
+  /// tooltip and screen-reader label.
+  final String passwordTitle;
+  final String passwordMessage;
+  final String passwordHint;
+  final String passwordIncorrectMessage;
+  final String passwordSubmitLabel;
+
+  /// Icon of the password prompt; a lock in a circle by default.
+  final Widget? passwordIcon;
 
   /// Spreadsheets (XLSX, XLS, CSV): false shows each cell's full text on one line,
   /// with the sheet scrolling sideways; true wraps long text at 320px. Read once,
   /// when the sheet is first drawn.
   final bool wrapSheetText;
 
+  /// Replaces the loading state (spinner, [loadingTitle], [loadingMessage]).
+  final WidgetBuilder? loadingBuilder;
+
+  /// Replaces the "Preview not available" state.
+  final WidgetBuilder? unavailableBuilder;
+
+  /// Replaces the password prompt of protected PDFs; call
+  /// [DocumentPasswordRequest.submit] with what the user enters.
+  final Widget Function(BuildContext context, DocumentPasswordRequest request)? passwordBuilder;
+
+  /// Replaces the "Page x of y" badge of PDFs; [currentPage] is 1-based. Return
+  /// `SizedBox.shrink()` to hide it.
+  final Widget Function(BuildContext context, int currentPage, int pageCount)? pageIndicatorBuilder;
+
   @override
   State<DocumentPreview> createState() => _DocumentPreviewState();
 }
 
-enum _PreviewStatus { loading, loaded, unavailable }
+enum _PreviewStatus { loading, password, loaded, unavailable }
 
-class _DocumentPreviewState extends State<DocumentPreview> {
+class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTarget {
   static const _pagePadding = EdgeInsets.symmetric(horizontal: 40, vertical: 12);
   static const _pageGap = 12.0;
-  static const _pageShadow = [
-    BoxShadow(color: Color(0x1F17142A), offset: Offset(0, 2), blurRadius: 6),
-  ];
   // PDF pages render on demand in batches; at most _cachedPages JPEGs stay in memory,
   // the ones nearest the visible page.
   static const _batchPages = 4;
   static const _cachedPages = 40;
+  // Pages searched per call, so long PDFs report matches as they're found.
+  static const _searchBatch = 25;
 
   final _scrollController = ScrollController();
   _PreviewStatus _status = _PreviewStatus.loading;
+  bool _reportedDone = false;
   ({File file, Uint8List bytes})? _webViewFile; // DOC/PPT for iOS WKWebView
   List<DocumentParagraph> _paragraphs = const [];
+  List<GlobalKey> _paragraphKeys = const [];
   ({Uint8List bytes, String render})? _webDocument; // for the bundled JS renderers
+  InAppWebViewController? _webController;
   bool _webRenderStarted = false;
-  File? _pdf;
+
+  // PDF
+  late String? _password = widget.password;
+  bool _passwordIncorrect = false;
+  PdfSource? _pdfSource;
   int _pdfWidth = 0;
   final _pages = <int, Uint8List>{}; // page index -> JPEG
   final _aspectRatios = <int, double>{}; // page index -> height / width
@@ -198,15 +286,34 @@ class _DocumentPreviewState extends State<DocumentPreview> {
   int _pageCount = 0;
   int _currentPage = 1;
 
+  // Search highlights drawn by Flutter (PDF and text page); the WebView keeps its own.
+  int _searchGeneration = 0;
+  List<PdfTextMatch> _pdfMatches = const [];
+  final _pdfMatchesByPage = <int, List<int>>{}; // page -> indices into _pdfMatches
+  List<(int, int, int)> _textMatches = const []; // (paragraph, start, end)
+  int _currentMatch = -1;
+
   @override
   void initState() {
     super.initState();
     _scrollController.addListener(_updateCurrentPage);
+    widget.controller?._attach(this);
     _load();
   }
 
   @override
+  void didUpdateWidget(DocumentPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(this);
+      widget.controller?._attach(this);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller?._detach(this);
+    _pdfSource?.dispose();
     _scrollController.dispose();
     super.dispose();
   }
@@ -227,13 +334,23 @@ class _DocumentPreviewState extends State<DocumentPreview> {
     if (file == null) return _setStatus(_PreviewStatus.unavailable);
 
     final width = MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context);
-    final rendered = await DocumentRenderer.renderPdf(
-      file,
-      width: width.round(),
-      maxPages: _batchPages,
-    );
-    if (!mounted) return;
-    if (rendered == null) {
+    final (PdfSource, PdfPages)? opened;
+    try {
+      opened = await PdfSource.open(
+        file,
+        password: _password,
+        width: width.round(),
+        maxPages: _batchPages,
+      );
+    } on DocumentPasswordException catch (e) {
+      _passwordIncorrect = e.incorrect;
+      return _setStatus(_PreviewStatus.password);
+    }
+    if (!mounted) {
+      await opened?.$1.dispose();
+      return;
+    }
+    if (opened == null) {
       // Everything but PDF: the bundled JS renderers in a WebView, same look on both
       // platforms. Legacy DOC/PPT have no JS renderer: iOS's WKWebView opens them
       // natively, Android shows their text. WebViews stay loading until they report.
@@ -249,17 +366,24 @@ class _DocumentPreviewState extends State<DocumentPreview> {
       }
       return _setStatus(_PreviewStatus.unavailable);
     }
-    _pdf = file;
+    final (source, pages) = opened;
+    _pdfSource = source;
     _pdfWidth = width.round();
-    _pageCount = rendered.pageCount;
-    _storePages(0, rendered);
+    _pageCount = pages.pageCount;
+    _storePages(0, pages);
     _setStatus(_PreviewStatus.loaded);
   }
 
-  void _storePages(
-    int first,
-    ({List<Uint8List> pages, List<double> aspectRatios, int pageCount}) r,
-  ) {
+  void _submitPassword(String password) {
+    if (_status != _PreviewStatus.password) return;
+    setState(() {
+      _password = password;
+      _status = _PreviewStatus.loading;
+    });
+    _load();
+  }
+
+  void _storePages(int first, PdfPages r) {
     for (var i = 0; i < r.pages.length; i++) {
       _pages[first + i] = r.pages[i];
       if (i < r.aspectRatios.length) _aspectRatios[first + i] = r.aspectRatios[i];
@@ -297,12 +421,7 @@ class _DocumentPreviewState extends State<DocumentPreview> {
         while (end - first < _batchPages && free(first - 1)) {
           first--;
         }
-        final rendered = await DocumentRenderer.renderPdf(
-          _pdf!,
-          width: _pdfWidth,
-          firstPage: first,
-          maxPages: end - first,
-        );
+        final rendered = await _pdfSource!.render(first, end - first, _pdfWidth);
         if (!mounted) return;
         if (rendered == null) {
           _failedPages.addAll([for (var i = first; i < end; i++) i]);
@@ -322,14 +441,21 @@ class _DocumentPreviewState extends State<DocumentPreview> {
     if (!mounted) return;
     if (paragraphs == null) return _setStatus(_PreviewStatus.unavailable);
     _paragraphs = paragraphs;
+    _paragraphKeys = [for (final _ in paragraphs) GlobalKey()];
     _setStatus(_PreviewStatus.loaded);
   }
 
   void _setStatus(_PreviewStatus status) {
-    // Leaves `loading` once: WebView can fire onLoadStop after onReceivedError.
-    if (!mounted || _status != _PreviewStatus.loading) return;
+    // Loaded and unavailable are final: a WebView can fire onLoadStop after
+    // onReceivedError.
+    if (!mounted || _status == status) return;
+    if (_status == _PreviewStatus.loaded || _status == _PreviewStatus.unavailable) return;
     setState(() => _status = status);
-    widget.onLoadingDone?.call();
+    if (!_reportedDone && status != _PreviewStatus.loading) {
+      _reportedDone = true;
+      widget.onLoadingDone?.call();
+    }
+    if (status == _PreviewStatus.loaded) widget.controller?._documentChanged();
   }
 
   void _updateCurrentPage() {
@@ -346,12 +472,164 @@ class _DocumentPreviewState extends State<DocumentPreview> {
     if (page != _currentPage) setState(() => _currentPage = page);
   }
 
+  // ---- Search (_SearchTarget) ----
+
+  bool get _isWebDocument => _webDocument != null && _webController != null && _paragraphs.isEmpty;
+
+  @override
+  bool get searchable =>
+      _status == _PreviewStatus.loaded &&
+      (_pdfSource != null || _paragraphs.isNotEmpty || _isWebDocument);
+
+  @override
+  Future<void> findAll(
+    String query, {
+    required bool caseSensitive,
+    required bool wholeWord,
+    required void Function(int count, {required bool done}) onCount,
+  }) async {
+    final generation = _searchGeneration;
+    if (_paragraphs.isNotEmpty) {
+      final matches = [
+        for (final (i, p) in _paragraphs.indexed)
+          for (final (start, end) in findTextMatches(
+            p.runs.map((r) => r.$1).join(),
+            query,
+            caseSensitive: caseSensitive,
+            wholeWord: wholeWord,
+          ))
+            (i, start, end),
+      ];
+      setState(() => _textMatches = matches);
+      return onCount(matches.length, done: true);
+    }
+    final source = _pdfSource;
+    if (source != null) {
+      final matches = <PdfTextMatch>[];
+      setState(() {
+        _pdfMatches = matches;
+        _pdfMatchesByPage.clear();
+      });
+      for (var first = 0; first < _pageCount; first += _searchBatch) {
+        final result = await source.search(
+          query,
+          caseSensitive: caseSensitive,
+          wholeWord: wholeWord,
+          first: first,
+          count: _searchBatch,
+        );
+        if (!mounted || generation != _searchGeneration) return;
+        if (result == null) break;
+        setState(() {
+          for (final match in result.matches) {
+            _pdfMatchesByPage.putIfAbsent(match.page, () => []).add(matches.length);
+            matches.add(match);
+          }
+        });
+        if (first + _searchBatch < _pageCount) onCount(matches.length, done: false);
+      }
+      return onCount(matches.length, done: true);
+    }
+    if (_isWebDocument) {
+      final result = await _callPage(
+        'return await searchDocument(query, caseSensitive, wholeWord);',
+        {'query': query, 'caseSensitive': caseSensitive, 'wholeWord': wholeWord},
+      );
+      if (!mounted || generation != _searchGeneration) return;
+      if (result?.error != null) logPreview('Search failed: ${result?.error}');
+      return onCount((result?.value as num?)?.toInt() ?? 0, done: true);
+    }
+    onCount(0, done: true);
+  }
+
+  Future<void> _pageCalls = Future.value();
+
+  /// Runs [body] in the bundled page after every earlier call has finished. Android's
+  /// WebView doesn't keep the order of separate calls: a clear sent before a search
+  /// could land after it and wipe its highlights.
+  Future<CallAsyncJavaScriptResult?> _callPage(
+    String body, [
+    Map<String, dynamic> args = const {},
+  ]) {
+    final call = _pageCalls.then(
+      (_) => _webController!
+          .callAsyncJavaScript(functionBody: body, arguments: args)
+          .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e')),
+    );
+    _pageCalls = call;
+    return call;
+  }
+
+  @override
+  Future<void> showMatch(int index) async {
+    if (_isWebDocument) {
+      await _callPage('return await showMatch(index);', {'index': index});
+      return;
+    }
+    setState(() => _currentMatch = index);
+    if (_paragraphs.isNotEmpty && index < _textMatches.length) {
+      final key = _paragraphKeys[_textMatches[index].$1];
+      final target = key.currentContext;
+      if (target != null) {
+        await Scrollable.ensureVisible(
+          target,
+          alignment: 0.4,
+          duration: const Duration(milliseconds: 250),
+        );
+      }
+    } else if (index < _pdfMatches.length) {
+      _scrollToPdfMatch(_pdfMatches[index]);
+    }
+  }
+
+  @override
+  void clearMatches() {
+    _searchGeneration++;
+    if (_isWebDocument) _callPage('clearSearch();');
+    if (!mounted) return;
+    setState(() {
+      _pdfMatches = const [];
+      _pdfMatchesByPage.clear();
+      _textMatches = const [];
+      _currentMatch = -1;
+    });
+  }
+
+  double _aspectRatioOf(int page) => _aspectRatios[page] ?? _aspectRatios[0] ?? 1.414;
+
+  /// Centres the match's first line; pages not yet rendered count at the first
+  /// page's shape, the same as the list lays them out.
+  void _scrollToPdfMatch(PdfTextMatch match) {
+    if (!_scrollController.hasClients) return;
+    final position = _scrollController.position;
+    final pageWidth = (context.size?.width ?? 0) - _pagePadding.horizontal;
+    var top = _pagePadding.top;
+    for (var i = 0; i < match.page; i++) {
+      top += pageWidth * _aspectRatioOf(i) + _pageGap;
+    }
+    final lineTop = match.rects.isEmpty ? 0.0 : match.rects.first.top;
+    final target = top + pageWidth * _aspectRatioOf(match.page) * lineTop;
+    final offset = (target - position.viewportDimension / 2).clamp(0.0, double.infinity);
+    if ((offset - position.pixels).abs() > 3 * position.viewportDimension) {
+      _scrollController.jumpTo(offset); // far: animating would render every page between
+    } else {
+      _scrollController.animateTo(
+        offset,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    }
+  }
+
+  // ---- Build ----
+
   @override
   Widget build(BuildContext context) {
+    final theme = DocumentPreviewTheme.of(context);
     return ClipRRect(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: BorderRadius.circular(theme.borderRadius!),
       child: ColoredBox(
-        color: _background,
+        color: theme.backgroundColor!,
         child: Stack(
           fit: StackFit.expand,
           children: [
@@ -363,45 +641,71 @@ class _DocumentPreviewState extends State<DocumentPreview> {
                 _paragraphs.isEmpty &&
                 _status != _PreviewStatus.unavailable)
               _buildDocumentWebView(),
-            if (_status == _PreviewStatus.loaded && _paragraphs.isNotEmpty) _buildTextPage(),
+            if (_status == _PreviewStatus.loaded && _paragraphs.isNotEmpty) _buildTextPage(theme),
             if (_status == _PreviewStatus.loaded && _pageCount > 0) ...[
-              _buildPages(),
+              _buildPages(theme),
               Positioned(
                 top: 10,
                 right: 12,
-                child: _PageIndicator('Page $_currentPage of $_pageCount'),
+                child:
+                    widget.pageIndicatorBuilder?.call(context, _currentPage, _pageCount) ??
+                    _PageIndicator('Page $_currentPage of $_pageCount', theme),
               ),
             ],
             if (_status == _PreviewStatus.loading)
-              _PreviewMessage(
-                icon: CircularProgressIndicator(
-                  color: widget.accentColor,
-                  backgroundColor: widget.accentColor.withValues(alpha: 0.12),
-                  strokeWidth: 3,
-                ),
-                title: widget.loadingTitle,
-                subtitle: widget.loadingMessage,
-              ),
-            if (_status == _PreviewStatus.unavailable)
-              _PreviewMessage(
-                icon:
-                    widget.unavailableIcon ??
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: const BoxDecoration(color: Colors.white, shape: BoxShape.circle),
-                      child: const Icon(Icons.description_outlined, size: 32, color: _inkSecondary),
+              widget.loadingBuilder?.call(context) ??
+                  _PreviewMessage(
+                    theme: theme,
+                    icon: CircularProgressIndicator(
+                      color: widget.accentColor ?? theme.progressColor,
+                      backgroundColor:
+                          widget.accentColor?.withValues(alpha: 0.12) ?? theme.progressTrackColor,
+                      strokeWidth: 3,
                     ),
-                title: widget.unavailableTitle,
-                subtitle: widget.unavailableMessage,
-              ),
+                    title: widget.loadingTitle,
+                    subtitle: widget.loadingMessage,
+                  ),
+            if (_status == _PreviewStatus.password) _buildPasswordPrompt(theme),
+            if (_status == _PreviewStatus.unavailable)
+              widget.unavailableBuilder?.call(context) ??
+                  _PreviewMessage(
+                    theme: theme,
+                    icon: widget.unavailableIcon ?? _MessageIcon(Icons.description_outlined, theme),
+                    title: widget.unavailableTitle,
+                    subtitle: widget.unavailableMessage,
+                  ),
           ],
         ),
       ),
     );
   }
 
+  Widget _buildPasswordPrompt(DocumentPreviewTheme theme) {
+    final request = DocumentPasswordRequest(incorrect: _passwordIncorrect, submit: _submitPassword);
+    return widget.passwordBuilder?.call(context, request) ??
+        _PreviewMessage(
+          theme: theme,
+          icon: widget.passwordIcon ?? _MessageIcon(Icons.lock_outline, theme),
+          title: widget.passwordTitle,
+          subtitle: widget.passwordMessage,
+          child: _PasswordForm(
+            request: request,
+            hint: widget.passwordHint,
+            incorrectMessage: widget.passwordIncorrectMessage,
+            submitLabel: widget.passwordSubmitLabel,
+            theme: theme,
+          ),
+        );
+  }
+
   Widget _buildWebView() {
     final (:file, :bytes) = _webViewFile!;
+    // WKWebView draws DOC/PPT as black text with no page behind it: on white
+    // paper, as every other format, or it is unreadable in dark mode.
+    return ColoredBox(color: Colors.white, child: _buildNativeFileWebView(file, bytes));
+  }
+
+  Widget _buildNativeFileWebView(File file, Uint8List bytes) {
     return InAppWebView(
       initialUrlRequest: URLRequest(url: WebUri.uri(file.uri)),
       initialSettings: InAppWebViewSettings(
@@ -451,10 +755,13 @@ class _DocumentPreviewState extends State<DocumentPreview> {
       gestureRecognizers: const {Factory<OneSequenceGestureRecognizer>(EagerGestureRecognizer.new)},
       // Surfaces unmapped icon codes and render errors from the page.
       onConsoleMessage: (_, message) => logPreview('JS: ${message.message}'),
-      onWebViewCreated: (controller) => controller.addJavaScriptHandler(
-        handlerName: 'doubleTap',
-        callback: (args) => _webDoubleTap(controller, args),
-      ),
+      onWebViewCreated: (controller) {
+        _webController = controller;
+        controller.addJavaScriptHandler(
+          handlerName: 'doubleTap',
+          callback: (args) => _webDoubleTap(controller, args),
+        );
+      },
       onLoadStop: (controller, _) async {
         final document = _webDocument;
         if (_webRenderStarted || document == null) return; // onLoadStop can fire twice
@@ -463,11 +770,14 @@ class _DocumentPreviewState extends State<DocumentPreview> {
             .callAsyncJavaScript(
               functionBody:
                   "document.body.classList.toggle('wrap-cells', wrap);"
+                  'for (const [k, v] of Object.entries(colors)) '
+                  "document.documentElement.style.setProperty('--dp-' + k, v);"
                   'return await ${document.render}(b64, width);',
               arguments: {
                 'b64': base64Encode(document.bytes),
                 'width': context.size?.width ?? 0,
                 'wrap': widget.wrapSheetText,
+                'colors': _cssColors(DocumentPreviewTheme.of(context)),
               },
             )
             .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e'));
@@ -498,8 +808,12 @@ class _DocumentPreviewState extends State<DocumentPreview> {
   }
 
   /// DOCX/RTF text on a single white page card, styled like the rendered PDF pages.
-  Widget _buildTextPage() {
+  Widget _buildTextPage(DocumentPreviewTheme theme) {
     const base = TextStyle(color: _ink, fontSize: 12, height: 1.4);
+    final matchesByParagraph = <int, List<(int, int, int)>>{}; // paragraph -> (index, start, end)
+    for (final (index, (paragraph, start, end)) in _textMatches.indexed) {
+      matchesByParagraph.putIfAbsent(paragraph, () => []).add((index, start, end));
+    }
     return Scrollbar(
       child: _Zoomable(
         SingleChildScrollView(
@@ -508,8 +822,8 @@ class _DocumentPreviewState extends State<DocumentPreview> {
             padding: const EdgeInsets.all(20),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(3),
-              boxShadow: _pageShadow,
+              borderRadius: BorderRadius.circular(theme.pageBorderRadius!),
+              boxShadow: theme.pageShadow,
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -525,8 +839,9 @@ class _DocumentPreviewState extends State<DocumentPreview> {
                     ),
                   ),
                 ),
-                for (final p in _paragraphs)
+                for (final (i, p) in _paragraphs.indexed)
                   Padding(
+                    key: _paragraphKeys[i],
                     padding: EdgeInsets.only(top: p.heading ? 10 : 2, bottom: 2),
                     child: Text.rich(
                       TextSpan(
@@ -535,11 +850,13 @@ class _DocumentPreviewState extends State<DocumentPreview> {
                             : base,
                         children: [
                           if (p.bullet) const TextSpan(text: '•  '),
-                          for (final (text, bold) in p.runs)
-                            TextSpan(
-                              text: text,
-                              style: bold ? const TextStyle(fontWeight: FontWeight.bold) : null,
-                            ),
+                          ...highlightedRuns(
+                            p.runs,
+                            matchesByParagraph[i] ?? const [],
+                            current: _currentMatch,
+                            highlight: theme.highlightColor!,
+                            currentHighlight: theme.currentHighlightColor!,
+                          ),
                         ],
                       ),
                     ),
@@ -552,15 +869,15 @@ class _DocumentPreviewState extends State<DocumentPreview> {
     );
   }
 
-  Widget _buildPages() {
+  Widget _buildPages(DocumentPreviewTheme theme) {
     return RawScrollbar(
       controller: _scrollController,
       thumbVisibility: true,
       trackVisibility: true,
       thickness: 3,
       radius: const Radius.circular(2),
-      thumbColor: _scrollThumb,
-      trackColor: _scrollTrack,
+      thumbColor: theme.scrollbarThumbColor,
+      trackColor: theme.scrollbarTrackColor,
       trackBorderColor: Colors.transparent,
       padding: const EdgeInsets.fromLTRB(0, 10, 4, 10),
       child: _Zoomable(
@@ -569,98 +886,322 @@ class _DocumentPreviewState extends State<DocumentPreview> {
           padding: _pagePadding,
           itemCount: _pageCount,
           separatorBuilder: (_, _) => const SizedBox(height: _pageGap),
-          itemBuilder: (_, index) => _buildPage(index),
+          itemBuilder: (_, index) => _buildPage(index, theme),
         ),
       ),
     );
   }
 
-  /// A rendered page, or a blank page of the same shape while it renders.
-  Widget _buildPage(int index) {
+  /// A rendered page, or a blank page of the same shape while it renders, with its
+  /// search matches drawn over it.
+  Widget _buildPage(int index, DocumentPreviewTheme theme) {
     final page = _pages[index];
     if (page == null && !_failedPages.contains(index)) {
       _wantedPages.add(index);
       _fetchPages(); // runs until its first await; setState only happens after
     }
+    final matches = _pdfMatchesByPage[index];
     // ponytail: unrendered pages take the first page's shape; mixed sizes shift a little on load.
-    final aspectRatio = _aspectRatios[index] ?? _aspectRatios[0] ?? 1.414;
     return AspectRatio(
-      aspectRatio: 1 / aspectRatio,
+      aspectRatio: 1 / _aspectRatioOf(index),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color: Colors.white,
-          borderRadius: BorderRadius.circular(3),
-          boxShadow: _pageShadow,
+          borderRadius: BorderRadius.circular(theme.pageBorderRadius!),
+          boxShadow: theme.pageShadow,
         ),
-        child: page == null
-            ? null
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(3),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (page != null)
+              ClipRRect(
+                borderRadius: BorderRadius.circular(theme.pageBorderRadius!),
                 child: Image.memory(page, fit: BoxFit.fill, gaplessPlayback: true),
               ),
+            if (matches != null)
+              CustomPaint(
+                painter: PdfMatchPainter(
+                  matches: [for (final i in matches) _pdfMatches[i]],
+                  current: matches.contains(_currentMatch) ? _pdfMatches[_currentMatch] : null,
+                  highlight: theme.highlightColor!,
+                  currentHighlight: theme.currentHighlightColor!,
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _PageIndicator extends StatelessWidget {
-  const _PageIndicator(this.text);
+/// Paints search matches over a PDF page; rects are fractions of the page.
+@visibleForTesting
+class PdfMatchPainter extends CustomPainter {
+  PdfMatchPainter({
+    required this.matches,
+    required this.current,
+    required this.highlight,
+    required this.currentHighlight,
+  });
 
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: _ink.withValues(alpha: 0.72),
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Text(
-        text.toUpperCase(),
-        style: const TextStyle(color: Colors.white, fontSize: 10, height: 1.4, letterSpacing: 0.4),
-      ),
-    );
-  }
-}
-
-class _PreviewMessage extends StatelessWidget {
-  const _PreviewMessage({required this.icon, required this.title, required this.subtitle});
-
-  final Widget icon;
-  final String title;
-  final String subtitle;
+  final List<PdfTextMatch> matches;
+  final PdfTextMatch? current;
+  final Color highlight;
+  final Color currentHighlight;
 
   @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          icon,
-          const SizedBox(height: 8),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: const TextStyle(
-              color: _ink,
-              fontWeight: FontWeight.bold,
-              fontSize: 16,
-              height: 1.5,
+  void paint(Canvas canvas, Size size) {
+    for (final match in matches) {
+      final paint = Paint()..color = identical(match, current) ? currentHighlight : highlight;
+      for (final r in match.rects) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTRB(
+              r.left * size.width - 1,
+              r.top * size.height - 1,
+              r.right * size.width + 1,
+              r.bottom * size.height + 1,
             ),
+            const Radius.circular(2),
           ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            style: const TextStyle(color: _inkSecondary, fontSize: 12, height: 1.33),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(PdfMatchPainter old) =>
+      !listEquals(old.matches, matches) ||
+      old.current != current ||
+      old.highlight != highlight ||
+      old.currentHighlight != currentHighlight;
+}
+
+/// [runs] of a paragraph as spans, with the parts inside [matches] ((index, start,
+/// end) in the paragraph's text) highlighted; the match numbered [current] stands out.
+@visibleForTesting
+List<TextSpan> highlightedRuns(
+  List<(String, bool)> runs,
+  List<(int, int, int)> matches, {
+  required int current,
+  required Color highlight,
+  required Color currentHighlight,
+}) {
+  const bold = TextStyle(fontWeight: FontWeight.bold);
+  if (matches.isEmpty) {
+    return [for (final (text, b) in runs) TextSpan(text: text, style: b ? bold : null)];
+  }
+  final spans = <TextSpan>[];
+  var offset = 0;
+  for (final (text, isBold) in runs) {
+    final runEnd = offset + text.length;
+    // Cut points inside this run: match starts and ends.
+    final cuts = <int>{
+      offset,
+      runEnd,
+      for (final (_, s, e) in matches) ...[s, e],
+    }.where((c) => c >= offset && c <= runEnd).toList()..sort();
+    for (var k = 0; k + 1 < cuts.length; k++) {
+      final (from, to) = (cuts[k], cuts[k + 1]);
+      if (from == to) continue;
+      final hit = matches.where((m) => m.$2 <= from && to <= m.$3).firstOrNull;
+      final background = hit == null
+          ? null
+          : hit.$1 == current
+          ? currentHighlight
+          : highlight;
+      spans.add(
+        TextSpan(
+          text: text.substring(from - offset, to - offset),
+          style: (isBold ? bold : const TextStyle()).copyWith(backgroundColor: background),
+        ),
+      );
+    }
+    offset = runEnd;
+  }
+  return spans;
+}
+
+class _PasswordForm extends StatefulWidget {
+  const _PasswordForm({
+    required this.request,
+    required this.hint,
+    required this.incorrectMessage,
+    required this.submitLabel,
+    required this.theme,
+  });
+
+  final DocumentPasswordRequest request;
+  final DocumentPreviewTheme theme;
+  final String hint;
+  final String incorrectMessage;
+  final String submitLabel;
+
+  @override
+  State<_PasswordForm> createState() => _PasswordFormState();
+}
+
+class _PasswordFormState extends State<_PasswordForm> {
+  final _text = TextEditingController();
+  bool _obscured = true;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    if (_text.text.isNotEmpty) widget.request.submit(_text.text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final field = TextField(
+      controller: _text,
+      obscureText: _obscured,
+      autocorrect: false,
+      enableSuggestions: false,
+      // The keyboard's action key submits, same as the arrow.
+      textInputAction: TextInputAction.go,
+      onSubmitted: (_) => _submit(),
+      decoration: (widget.theme.passwordFieldDecoration ?? const InputDecoration()).copyWith(
+        labelText: widget.hint,
+        errorText: widget.request.incorrect ? widget.incorrectMessage : null,
+        suffixIcon: IconButton(
+          icon: Icon(_obscured ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+          onPressed: () => setState(() => _obscured = !_obscured),
+        ),
+      ),
+    );
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 360),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(child: field),
+          // Submit, beside the field: slides in once something is typed.
+          ListenableBuilder(
+            listenable: _text,
+            builder: (context, _) => AnimatedSize(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 200),
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: ScaleTransition(scale: animation, child: child),
+                ),
+                child: _text.text.isEmpty
+                    ? const SizedBox.shrink()
+                    : Padding(
+                        // Centred on the 56 dp field.
+                        padding: const EdgeInsetsDirectional.only(start: 8, top: 4),
+                        child: IconButton.filled(
+                          tooltip: widget.submitLabel,
+                          iconSize: 24,
+                          constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+                          icon: const Icon(Icons.arrow_forward),
+                          style: widget.theme.passwordButtonStyle,
+                          onPressed: _submit,
+                        ),
+                      ),
+              ),
+            ),
           ),
         ],
       ),
     );
   }
 }
+
+class _PageIndicator extends StatelessWidget {
+  const _PageIndicator(this.text, this.theme);
+
+  final String text;
+  final DocumentPreviewTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: theme.pageIndicatorColor,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      child: Text(text.toUpperCase(), style: theme.pageIndicatorTextStyle),
+    );
+  }
+}
+
+/// Icon in a circle, for the unavailable and password states.
+class _MessageIcon extends StatelessWidget {
+  const _MessageIcon(this.icon, this.theme);
+
+  final IconData icon;
+  final DocumentPreviewTheme theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(color: theme.iconBackgroundColor, shape: BoxShape.circle),
+      child: Icon(icon, size: 32, color: theme.iconColor),
+    );
+  }
+}
+
+class _PreviewMessage extends StatelessWidget {
+  const _PreviewMessage({
+    required this.theme,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    this.child,
+  });
+
+  final DocumentPreviewTheme theme;
+  final Widget icon;
+  final String title;
+  final String subtitle;
+
+  /// Below the subtitle, e.g. the password field.
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            icon,
+            const SizedBox(height: 8),
+            Text(title, textAlign: TextAlign.center, style: theme.titleStyle),
+            const SizedBox(height: 8),
+            Text(subtitle, textAlign: TextAlign.center, style: theme.messageStyle),
+            if (child != null) ...[const SizedBox(height: 16), child!],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Theme colours for the bundled page's CSS variables (--dp-background, ...).
+Map<String, String> _cssColors(DocumentPreviewTheme theme) => {
+  'background': cssColor(theme.backgroundColor!),
+  'highlight': cssColor(theme.highlightColor!),
+  'current': cssColor(theme.currentHighlightColor!),
+};
+
+/// `rgba(r, g, b, a)` for CSS.
+@visibleForTesting
+String cssColor(Color c) =>
+    'rgba(${(c.r * 255).round()}, ${(c.g * 255).round()}, ${(c.b * 255).round()}, '
+    '${c.a.toStringAsFixed(3)})';
 
 // Top level: a closure in the State would capture `this` (and widget.file, a
 // Future), which can't cross the isolate boundary.

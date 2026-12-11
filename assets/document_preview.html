@@ -7,12 +7,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5">
   <style>
-    html, body { margin: 0; background: #F7F8FA; overflow-x: hidden; }
+    /* Set from Flutter's DocumentPreviewTheme: --dp-background, --dp-highlight, --dp-current. */
+    html, body { margin: 0; background: var(--dp-background, #F7F8FA); overflow-x: hidden; }
     /* iOS WebKit enlarges text it thinks is too small; the page is scaled down on
        purpose, so keep text at its document size, like Android. */
     html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
     /* Match the PDF preview: grey viewport, shadowed white pages, 12px gaps. */
-    .docx-wrapper { background: #F7F8FA !important; padding: 12px 0 0 !important; }
+    .docx-wrapper { background: var(--dp-background, #F7F8FA) !important; padding: 12px 0 0 !important; }
     .docx-wrapper > section.docx, #rtf-page {
       margin: 0 auto 12px !important;
       border-radius: 3px;
@@ -31,6 +32,9 @@
     .sheet td { border: 1px solid #E7E7EA; padding: 3px 6px; white-space: pre; min-width: 24px; vertical-align: top; }
     .wrap-cells .sheet td { white-space: pre-wrap; max-width: 320px; overflow-wrap: anywhere; }
     .sheet tr.head td { font-weight: 600; background: #FAFAFB; }
+    /* Search highlights; colours from Flutter's DocumentPreviewTheme. */
+    mark.dp-hit { background: var(--dp-highlight, rgba(255, 214, 0, 0.4)); color: inherit; padding: 0; }
+    mark.dp-hit.dp-current { background: var(--dp-current, rgba(255, 143, 0, 0.6)); }
     /* Slides: fitted to the width between 16px gutters by pptx-renderer. */
     #pptx { margin: 12px 16px 0; }
   </style>
@@ -233,6 +237,7 @@
     if (from === range.s.r) table.rows[0]?.classList.add('head');
     if (state.widths?.length) pinColumns(table, state.widths);
     table.chunk = { state, from };
+    markCells(table);
     return table;
   }
 
@@ -264,7 +269,22 @@
     } else if (state.widths) {
       pinColumns(table, state.widths); // merges in every row: keep the known widths
     }
+    if (!state.rowHeight && table.rows.length) {
+      state.rowHeight = table.getBoundingClientRect().height / table.rows.length;
+    }
     nearRows.observe(table);
+    state.next += CHUNK_ROWS;
+  }
+
+  // Adds the sheet's next chunk as a blank of about its height, drawn once it nears the
+  // screen: lets a search result far down be reached without drawing every row above.
+  function appendBlank(state) {
+    const blank = document.createElement('div');
+    const rows = Math.min(CHUNK_ROWS, state.range.e.r - state.next + 1);
+    blank.style.height = rows * (state.rowHeight || 20) + 'px';
+    blank.chunk = { state, from: state.next };
+    state.card.insertBefore(blank, state.end);
+    nearRows.observe(blank);
     state.next += CHUNK_ROWS;
   }
 
@@ -279,7 +299,7 @@
     for (const { target, isIntersecting } of entries) {
       if (!isIntersecting) continue;
       const state = target.rows;
-      appendRows(state);
+      if (state.next <= state.range.e.r) appendRows(state); // a search may have got there first
       moreRows.unobserve(target);
       // Re-observing reports again at once if the end is still near (a short chunk).
       if (state.next <= state.range.e.r) moreRows.observe(target);
@@ -306,6 +326,18 @@
     }
   }, { rootMargin: '300% 0px' });
 
+  const sheetStates = []; // one per non-empty sheet, for search
+  let sheetsReady = Promise.resolve(); // resolves once every row is parsed
+
+  // Runs fn once the current content has painted (or after 500 ms where frames don't
+  // run, e.g. an off-screen WebView).
+  function afterPaint(fn) {
+    let done = false;
+    const run = () => { if (!done) { done = true; fn(); } };
+    requestAnimationFrame(() => setTimeout(run));
+    setTimeout(run, 500);
+  }
+
   async function renderSheet(base64, width) {
     fitWidth = width;
     try {
@@ -315,6 +347,8 @@
       const book = XLSX.read(bytes, { ...options, sheetRows: CHUNK_ROWS });
       const container = document.getElementById('container');
       const truncated = [];
+      let markFullyParsed;
+      sheetsReady = new Promise((resolve) => (markFullyParsed = resolve));
       for (const name of book.SheetNames) {
         const sheet = book.Sheets[name];
         const card = document.createElement('div');
@@ -336,6 +370,7 @@
           range.e.c = Math.max(range.e.c, full.e.c);
         }
         const state = { sheet, range, card, end, next: range.s.r };
+        sheetStates.push(state);
         appendRows(state);
         end.rows = state;
         // sheetRows counts from row 1, so a full chunk means there may be more.
@@ -343,7 +378,7 @@
       }
       if (truncated.length) {
         // After the first rows have painted: parse everything, then load rows on scroll.
-        requestAnimationFrame(() => setTimeout(() => {
+        afterPaint(() => {
           const book = XLSX.read(bytes, options);
           for (const [name, state] of truncated) {
             state.sheet = book.Sheets[name];
@@ -358,7 +393,10 @@
             range.e.r = whole.e.r;
             if (state.next <= range.e.r) moreRows.observe(state.end);
           }
-        }));
+          markFullyParsed();
+        });
+      } else {
+        markFullyParsed();
       }
       document.body.style.overflowX = 'hidden';
       return container.querySelector('.sheet td') !== null;
@@ -369,6 +407,7 @@
   }
 
   // PPTX/PPTM via pptx-renderer (loaded on demand, ~1.4 MB), slides fitted to the width.
+  let pptxViewer = null;
   async function renderPptx(base64, width) {
     fitWidth = width;
     try {
@@ -379,7 +418,7 @@
       host.style.width = (width - 32) + 'px';
       document.getElementById('container').appendChild(host);
       const { PptxViewer, RECOMMENDED_ZIP_LIMITS } = PptxRenderer;
-      const viewer = await PptxViewer.open(bytes, host, {
+      const viewer = pptxViewer = await PptxViewer.open(bytes, host, {
         renderMode: 'list',
         listOptions: { windowed: true, initialSlides: 3, batchSize: 3 },
         lazyMedia: true,
@@ -394,6 +433,276 @@
       console.error('pptx render failed', e);
       return false;
     }
+  }
+
+  // ---- Search, for every format on this page. Called from Flutter. ----
+  // Matching rules shared with Dart, Kotlin and Swift (findMatches there): the query is
+  // literal, case-insensitive unless caseSensitive, and with wholeWord no letter, digit
+  // or underscore may touch either side. Matches don't overlap.
+  const WORD_CHAR = /[\p{L}\p{N}_]/u;
+  function matcher(query, caseSensitive, wholeWord) {
+    if (!query) return () => [];
+    const re = new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'gu' : 'giu');
+    return (text) => {
+      const found = [];
+      for (const m of text.matchAll(re)) {
+        const start = m.index, end = start + m[0].length;
+        const touches = (start > 0 && WORD_CHAR.test(text[start - 1])) ||
+          (end < text.length && WORD_CHAR.test(text[end]));
+        if (!wholeWord || !touches) found.push([start, end]);
+      }
+      return found;
+    };
+  }
+
+  // Documents and slides: per match, its <mark>s; sheets: {state, r, c, k}, k-th match in the cell.
+  let hits = [];
+  let currentHit = -1;
+
+  // Highlights every match of query in the document; resolves to the match count.
+  async function searchDocument(query, caseSensitive, wholeWord) {
+    clearSearch();
+    const match = matcher(query, caseSensitive, wholeWord);
+    if (!query) return 0;
+    if (pptxViewer) {
+      // Slides render as you scroll: count from pptx-renderer's index of every slide's
+      // text, and mark each slide's text as it is drawn.
+      slideMatch = match;
+      const perSlide = new Map();
+      for (const { slideIndex, text } of pptxViewer.getTextIndex()) {
+        for (const _ of match(text)) {
+          const k = perSlide.get(slideIndex) ?? 0;
+          perSlide.set(slideIndex, k + 1);
+          hits.push({ slide: slideIndex, k });
+        }
+      }
+      hits.sort((a, b) => a.slide - b.slide || a.k - b.k);
+      slideObserver ??= new MutationObserver(() => slideMatch && markSlides());
+      slideObserver.observe(document.getElementById('pptx'), { childList: true, subtree: true });
+      markSlides();
+    } else if (sheetStates.length) {
+      await sheetsReady;
+      for (const state of sheetStates) searchSheet(state, match);
+    } else {
+      hits = markText(document.getElementById('container'), match);
+    }
+    return hits.length;
+  }
+
+  // Scrolls to match `index` (0-based) and marks it as the current one.
+  async function showMatch(index) {
+    const hit = hits[index];
+    if (!hit) return false;
+    currentHit = index;
+    document.querySelectorAll('.dp-current').forEach((el) => el.classList.remove('dp-current'));
+    if (hit.slide !== undefined) {
+      await pptxViewer.prepareSearchHighlightTarget(hit.slide, { scrollIntoView: false });
+      markSlides();
+      const slide = document.querySelector(`#pptx [data-slide-index="${hit.slide}"]`);
+      const marks = slide?.dpMarks?.[hit.k] ?? [];
+      marks.forEach((mark) => mark.classList.add('dp-current'));
+      (marks[0] ?? slide)?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    } else if (Array.isArray(hit)) {
+      hit.forEach((mark) => mark.classList.add('dp-current'));
+      hit[0].scrollIntoView({ block: 'center', inline: 'nearest' });
+    } else {
+      const marks = sheetCell(hit)?.dpMarks?.[hit.k] ?? [];
+      marks.forEach((mark) => mark.classList.add('dp-current'));
+      marks[0]?.scrollIntoView({ block: 'center', inline: 'center' });
+    }
+    return true;
+  }
+
+  function clearSearch() {
+    slideMatch = null;
+    slideObserver?.disconnect();
+    document.querySelectorAll('#pptx [data-slide-index]').forEach((slide) => delete slide.dpMarks);
+    document.querySelectorAll('mark.dp-hit').forEach((mark) => {
+      const parent = mark.parentNode;
+      mark.replaceWith(...mark.childNodes);
+      parent.normalize();
+    });
+    for (const state of sheetStates) state.hitsByRow = null;
+    hits = [];
+    currentHit = -1;
+  }
+
+  let slideMatch = null; // the search's matcher while one is shown on slides
+  let slideObserver = null;
+
+  // Marks the matches on slides drawn since the last call.
+  function markSlides() {
+    for (const slide of document.querySelectorAll('#pptx [data-slide-index]')) {
+      if (!slide.dpMarks && slide.textContent) slide.dpMarks = markText(slide, slideMatch);
+    }
+  }
+
+  // Wraps every match in the text under root in <mark>s; returns them per match. A match
+  // may span several text nodes (Word splits text into runs) but not two blocks.
+  function markText(root, match) {
+    const nodes = [];
+    let text = '';
+    let lastBlock = null;
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement.closest('style, script')) continue;
+      const block = node.parentElement.closest('p, li, td, th, h1, h2, h3, h4, h5, h6, div, section');
+      if (lastBlock && block !== lastBlock) text += '\n';
+      lastBlock = block;
+      nodes.push({ node, start: text.length, length: node.data.length });
+      text += node.data;
+    }
+    const matches = match(text);
+    const marks = matches.map(() => []);
+    // Last match first: splitting a text node keeps its earlier part, and its offsets.
+    let i = nodes.length - 1;
+    for (let m = matches.length - 1; m >= 0; m--) {
+      const [start, end] = matches[m];
+      while (i > 0 && nodes[i].start >= end) i--;
+      for (let j = i; j >= 0 && nodes[j].start + nodes[j].length > start; j--) {
+        const { node, start: at, length } = nodes[j];
+        if (at >= end || length === 0) continue;
+        const range = document.createRange();
+        range.setStart(node, Math.max(start, at) - at);
+        range.setEnd(node, Math.min(end, at + length) - at);
+        const mark = document.createElement('mark');
+        mark.className = 'dp-hit';
+        range.surroundContents(mark);
+        marks[m].unshift(mark);
+      }
+    }
+    return marks;
+  }
+
+  // Every cell of the sheet's data, drawn or not; counts each occurrence.
+  function searchSheet(state, match) {
+    state.hitsByRow = new Map();
+    state.match = match;
+    const data = state.sheet['!data'] || [];
+    const { s, e } = state.range;
+    for (let r = s.r; r <= e.r; r++) {
+      const row = data[r];
+      if (!row) continue;
+      for (let c = s.c; c <= e.c; c++) {
+        if (!row[c]) continue;
+        const count = match(XLSX.utils.format_cell(row[c])).length;
+        if (!count) continue;
+        for (let k = 0; k < count; k++) hits.push({ state, r, c, k });
+        if (!state.hitsByRow.has(r)) state.hitsByRow.set(r, new Set());
+        state.hitsByRow.get(r).add(c);
+      }
+    }
+    state.card.querySelectorAll('table').forEach(markCells);
+  }
+
+  function cellElement(table, r, c) {
+    return table.querySelector(`[id="sjs-${XLSX.utils.encode_cell({ r, c })}"]`);
+  }
+
+  // Highlights the matching cells of a chunk table.
+  function markCells(table) {
+    const { state, from } = table.chunk;
+    if (!state.hitsByRow?.size) return;
+    for (let r = from; r < from + CHUNK_ROWS; r++) {
+      for (const c of state.hitsByRow.get(r) ?? []) {
+        // The matched text is marked, as in documents, so "2 of 3" in one cell is visible.
+        const cell = cellElement(table, r, c);
+        if (cell) cell.dpMarks = markText(cell, state.match);
+      }
+    }
+  }
+
+  // The cell of a sheet hit, drawing its chunk first if it isn't on the page.
+  function sheetCell({ state, r, c }) {
+    const from = state.range.s.r + Math.floor((r - state.range.s.r) / CHUNK_ROWS) * CHUNK_ROWS;
+    while (state.next < from) appendBlank(state);
+    if (state.next === from) appendRows(state);
+    let chunk = Array.from(state.card.children).find((el) => el.chunk?.from === from);
+    if (chunk && chunk.tagName !== 'TABLE') {
+      const table = chunkTable(state, from);
+      nearRows.unobserve(chunk);
+      chunk.replaceWith(table);
+      nearRows.observe(table);
+      chunk = table;
+    }
+    return chunk && cellElement(chunk, r, c);
+  }
+
+  // ---- pdf.js: protected PDFs and PDF text search where the OS renderer can't. ----
+  // Flutter side: lib/src/pdf_source.dart. Pages are 0-based here, 1-based in pdf.js.
+  let pdfDocument = null;
+
+  async function pdfOpen(base64, password) {
+    if (!window.pdfjsLib) await loadScript('pdfjs.bundle.min.js');
+    try {
+      pdfDocument = await pdfjsLib.getDocument({
+        data: decodeBase64(base64),
+        password: password || undefined,
+        isEvalSupported: false, // no code generated from document content
+        enableXfa: false,
+      }).promise;
+      return { pageCount: pdfDocument.numPages };
+    } catch (e) {
+      if (e.name === 'PasswordException') return { password: e.code === 2 ? 'incorrect' : 'required' };
+      console.error('pdf.js open failed', e);
+      return null;
+    }
+  }
+
+  // Pages [first, first + count) as base64 JPEGs, width pixels wide.
+  async function pdfRender(first, count, width) {
+    const pages = [];
+    for (let i = first; i < Math.min(pdfDocument.numPages, first + count); i++) {
+      const page = await pdfDocument.getPage(i + 1);
+      const natural = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: width / natural.width });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(viewport.width);
+      canvas.height = Math.round(viewport.height);
+      await page.render({ canvas, viewport, background: 'white' }).promise;
+      pages.push({
+        jpeg: canvas.toDataURL('image/jpeg', 0.9).replace(/^data:image\/jpeg;base64,/, ''),
+        aspectRatio: natural.height / natural.width,
+      });
+      page.cleanup();
+    }
+    return { pageCount: pdfDocument.numPages, pages };
+  }
+
+  // Matches on pages [first, first + count), with rectangles as fractions of the page.
+  // ponytail: rectangles assume horizontal text; rotated text gets a rough box.
+  async function pdfSearch(query, caseSensitive, wholeWord, first, count) {
+    const match = matcher(query, caseSensitive, wholeWord);
+    const matches = [];
+    for (let i = first; i < Math.min(pdfDocument.numPages, first + count); i++) {
+      const page = await pdfDocument.getPage(i + 1);
+      const viewport = page.getViewport({ scale: 1 });
+      const spans = [];
+      let text = '';
+      for (const item of (await page.getTextContent()).items) {
+        if (!('str' in item)) continue;
+        spans.push({ item, start: text.length });
+        text += item.str + (item.hasEOL ? '\n' : '');
+      }
+      for (const [start, end] of match(text)) {
+        const rects = [];
+        for (const { item, start: at } of spans) {
+          const length = item.str.length;
+          if (!length || at + length <= start || at >= end) continue;
+          const [, , c, d, x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+          const height = Math.hypot(c, d);
+          const from = (Math.max(start, at) - at) / length;
+          const to = (Math.min(end, at + length) - at) / length;
+          rects.push(
+            (x + item.width * from) / viewport.width, (y - height) / viewport.height,
+            (x + item.width * to) / viewport.width, (y + height * 0.25) / viewport.height,
+          );
+        }
+        matches.push({ page: i, rects });
+      }
+      page.cleanup();
+    }
+    return { pageCount: pdfDocument.numPages, matches };
   }
 
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on

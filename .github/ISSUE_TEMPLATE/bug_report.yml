@@ -1,0 +1,76 @@
+name: Bug report
+description: A document doesn't preview, looks wrong, crashes, or behaves unexpectedly.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! A sample file that shows the problem is the fastest way to a fix.
+        **Remove anything confidential first**: the issue and its attachments are public.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+      placeholder: The second sheet of my XLSX is blank; Excel shows 40 rows.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The widget or call you used, and what you did in the app.
+      placeholder: |
+        1. DocumentPreview(file: ...) with the attached file
+        2. Scroll to the second sheet
+      render: markdown
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: File format
+      multiple: true
+      options: [PDF, PDF (password-protected), DOCX / DOCM, DOC, XLSX / XLSM, XLS, CSV / TSV, PPTX / PPTM, PPT, RTF, Other]
+    validations:
+      required: true
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample file
+      description: Drag the file here (zip it if GitHub refuses the type), or explain why you can't share one.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      multiple: true
+      options: [Android, iOS]
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: Pixel 8, Android 15 / iPhone 15 simulator, iOS 18.2
+    validations:
+      required: true
+  - type: input
+    id: package-version
+    attributes:
+      label: document_preview version
+      placeholder: 0.3.0
+    validations:
+      required: true
+  - type: textarea
+    id: flutter-doctor
+    attributes:
+      label: flutter --version
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Lines starting with `[document_preview]` from the debug console (they include renderer errors from the page).
+      render: text

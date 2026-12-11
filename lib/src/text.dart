@@ -13,8 +13,86 @@ typedef DocumentParagraph = ({List<(String, bool)> runs, bool heading, bool bull
 // Upgrade path: server-side DOC/DOCX/RTF->PDF conversion, rendered like any other PDF.
 
 /// File formats this package previews. Macro-enabled variants (.docm, .xlsm,
-/// .pptm) are the same containers as their plain twins.
-enum DocumentType { pdf, docx, xlsx, pptx, rtf, csv, doc, xls, ppt }
+/// .pptm) are the same containers as their plain twins, and [csv] covers TSV.
+///
+/// Each lists what file pickers need: [extensions], [mimeTypes] (Android, which
+/// greys out files whose provider reports another variant, hence several per format)
+/// and [uniformTypeIdentifiers] (iOS, which ignores extensions). With file_selector:
+///
+/// ```dart
+/// const types = [DocumentType.pdf, DocumentType.docx, DocumentType.doc, DocumentType.rtf];
+/// XTypeGroup(
+///   label: 'documents',
+///   extensions: types.extensions,
+///   mimeTypes: types.mimeTypes,
+///   uniformTypeIdentifiers: types.uniformTypeIdentifiers,
+/// );
+/// ```
+enum DocumentType {
+  pdf(['pdf'], ['application/pdf'], ['com.adobe.pdf']),
+  docx(
+    ['docx', 'docm'],
+    [
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-word.document.macroEnabled.12',
+    ],
+    [
+      'org.openxmlformats.wordprocessingml.document',
+      'org.openxmlformats.wordprocessingml.document.macroenabled',
+    ],
+  ),
+  xlsx(
+    ['xlsx', 'xlsm'],
+    [
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-excel.sheet.macroEnabled.12',
+    ],
+    [
+      'org.openxmlformats.spreadsheetml.sheet',
+      'org.openxmlformats.spreadsheetml.sheet.macroenabled',
+    ],
+  ),
+  pptx(
+    ['pptx', 'pptm'],
+    [
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      'application/vnd.ms-powerpoint.presentation.macroEnabled.12',
+    ],
+    [
+      'org.openxmlformats.presentationml.presentation',
+      'org.openxmlformats.presentationml.presentation.macroenabled',
+    ],
+  ),
+  rtf(['rtf'], ['application/rtf', 'text/rtf', 'application/x-rtf', 'text/richtext'], [
+    'public.rtf',
+  ]),
+  csv(
+    ['csv', 'tsv'],
+    ['text/csv', 'text/comma-separated-values', 'application/csv', 'text/tab-separated-values'],
+    ['public.comma-separated-values-text', 'public.tab-separated-values-text'],
+  ),
+  doc(['doc'], ['application/msword'], ['com.microsoft.word.doc']),
+  xls(['xls'], ['application/vnd.ms-excel'], ['com.microsoft.excel.xls']),
+  ppt(['ppt'], ['application/vnd.ms-powerpoint'], ['com.microsoft.powerpoint.ppt']);
+
+  const DocumentType(this.extensions, this.mimeTypes, this.uniformTypeIdentifiers);
+
+  /// File extensions, without the dot.
+  final List<String> extensions;
+
+  /// Every MIME type file providers use for it.
+  final List<String> mimeTypes;
+
+  /// Apple Uniform Type Identifiers.
+  final List<String> uniformTypeIdentifiers;
+}
+
+/// The picker lists of several [DocumentType]s together.
+extension DocumentTypeList on Iterable<DocumentType> {
+  List<String> get extensions => [for (final t in this) ...t.extensions];
+  List<String> get mimeTypes => [for (final t in this) ...t.mimeTypes];
+  List<String> get uniformTypeIdentifiers => [for (final t in this) ...t.uniformTypeIdentifiers];
+}
 
 /// Format of a document from its bytes: magic bytes, zip entries (DOCX/XLSX/PPTX)
 /// and OLE streams (DOC/XLS/PPT). CSV and TSV have no signature, so they are
