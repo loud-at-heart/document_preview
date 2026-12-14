@@ -71,6 +71,7 @@ jobs:
 
   ios:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - uses: subosito/flutter-action@v2
@@ -82,5 +83,10 @@ jobs:
           UDID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print(next(d['udid'] for r in json.load(sys.stdin)['devices'].values() for d in r if d['name'].startswith('iPhone')))")
           xcrun simctl boot "$UDID"
           echo "UDID=$UDID" >> "$GITHUB_ENV"
-      - run: flutter test integration_test -d "$UDID"
+      # One file per run, capped at 15 min, up to 3 attempts: the simulator
+      # sometimes fails to launch the app, and the tool then hangs on the next file.
+      # (macOS has no `timeout`; perl's alarm does the same.)
+      - run: |
+          run() { perl -e 'alarm 900; exec @ARGV' flutter test "$1" -d "$UDID"; }
+          for f in integration_test/*_test.dart; do run "$f" || run "$f" || run "$f" || exit 1; done
         working-directory: example
