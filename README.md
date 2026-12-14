@@ -20,7 +20,7 @@ Offline document preview for Flutter on Android, iOS, macOS and web. Nothing is 
 |---|---|---|
 | `.pdf` | OS renderer (Android `PdfRenderer`, iOS/macOS PDFKit; pdf.js on web) → page images in a Flutter list; password-protected PDFs too | ✓ |
 | `.docx` `.docm` | bundled [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) in a WebView (an iframe on web); text fallback | ✓ (not web) |
-| `.xlsx` `.xlsm` `.xls` | bundled [SheetJS CE](https://sheetjs.com) in a WebView: values and merges, no cell styles | ✓ (not web) |
+| `.xlsx` `.xlsm` `.xls` | bundled [SheetJS CE](https://sheetjs.com) in a WebView: values, merges, number formats; cell styles for `.xlsx`/`.xlsm` | ✓ (not web) |
 | `.csv` `.tsv` | SheetJS, recognised by file extension | ✓ (not web) |
 | `.pptx` `.pptm` | bundled [pptx-renderer](https://github.com/aiden0z/pptx-renderer) in a WebView | ✓ (not web) |
 | `.rtf` | bundled [rtf.js](https://github.com/tbluemel/rtf.js) in a WebView; text fallback | ✓ (not web) |
@@ -126,8 +126,10 @@ the `loadingTitle`, `unavailableTitle`, ... parameters.
 
 ## Limits
 
-- Spreadsheets show values only: no cell colours, borders, charts or formulas'
-  formatting (SheetJS Community Edition doesn't read styles).
+- Spreadsheets: `.xlsx`/`.xlsm` show fills, fonts (bold, italic, underline, size, colour),
+  borders, alignment, wrap, number formats, column widths and row heights. Not shown:
+  conditional formatting, pattern and gradient fills, font names, charts and images.
+  Legacy `.xls` and CSV/TSV show values and number formats only.
 - Legacy `.doc`/`.ppt` on Android, macOS and web are text only, marked as such in the preview.
 - Web thumbnails: PDFs only; other formats show the fallback (a browser can't
   screenshot the rendered page). Links in documents open in a new tab.
