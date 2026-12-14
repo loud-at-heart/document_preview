@@ -146,8 +146,10 @@ void main() {
     for (var i = 0; i < 4; i++) {
       await tester.runAsync(controller.zoomIn);
     }
+    // Let the zoom finish first: on a slow simulator it can still be settling,
+    // and moving the view as it does.
     await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 500)),
+      () => Future<void>.delayed(const Duration(seconds: 2)),
     );
     await tester.runAsync(() => controller.jumpToPage(2, animate: false));
     await _waitFor(
