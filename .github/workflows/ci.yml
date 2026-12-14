@@ -116,5 +116,8 @@ jobs:
         with:
           channel: stable
           cache: true
+      # CocoaPods, not Swift Package Manager: flutter_inappwebview_macos's Package.swift
+      # targets macOS 10.14, which Xcode 26's AuthenticationServices rejects.
+      - run: flutter config --no-enable-swift-package-manager
       - run: for f in integration_test/*_test.dart; do flutter test "$f" -d macos || exit 1; done
         working-directory: example
