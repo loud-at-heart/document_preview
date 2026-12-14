@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -20,6 +21,7 @@ part 'controller.dart';
 const _ink = Color(0xFF17142A);
 const _inkSecondary = Color(0xFF59566C);
 const _doubleTapZoom = 2.5;
+const _maxZoom = 5.0;
 
 /// First-page thumbnail of a document (PDF natively; DOCX, RTF, XLSX, XLS, CSV and
 /// PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS). Shows
@@ -163,7 +165,8 @@ class DocumentPasswordRequest {
 }
 
 /// Scrollable preview of a local document, with loading, loaded, password and
-/// "Preview not available" states. Search it with a [DocumentPreviewController].
+/// "Preview not available" states. Search, page through and zoom it with a
+/// [DocumentPreviewController].
 ///
 /// | Format | Rendered by |
 /// |---|---|
@@ -200,13 +203,15 @@ class DocumentPreview extends StatefulWidget {
     this.unavailableBuilder,
     this.passwordBuilder,
     this.pageIndicatorBuilder,
+    this.onPageChanged,
   });
 
   /// Resolves to the file to preview; null shows "Preview not available".
   /// Create it once (e.g. in initState), not in build.
   final Future<File?> file;
 
-  /// Searches the document; see [DocumentSearchBar] for a ready-made search UI.
+  /// Searches the document, follows and jumps between pages, zooms; see
+  /// [DocumentSearchBar] for a ready-made search UI.
   final DocumentPreviewController? controller;
 
   /// Password of a protected PDF, tried first. When it's missing or wrong, the
@@ -261,13 +266,19 @@ class DocumentPreview extends StatefulWidget {
   /// `SizedBox.shrink()` to hide it.
   final Widget Function(BuildContext context, int currentPage, int pageCount)? pageIndicatorBuilder;
 
+  /// Called with the 1-based page under the middle of the preview and the page count
+  /// once the document opens, then whenever either changes: PDF and DOCX pages,
+  /// slides, sheets (an RTF is one page). Not called for the text-only fallback or
+  /// legacy DOC/PPT on iOS, which have no pages.
+  final void Function(int page, int pageCount)? onPageChanged;
+
   @override
   State<DocumentPreview> createState() => _DocumentPreviewState();
 }
 
 enum _PreviewStatus { loading, password, loaded, unavailable }
 
-class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTarget {
+class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTarget {
   static const _pagePadding = EdgeInsets.symmetric(horizontal: 40, vertical: 12);
   static const _pageGap = 12.0;
   // PDF pages render on demand in batches; at most _cachedPages JPEGs stay in memory,
@@ -278,6 +289,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   static const _searchBatch = 25;
 
   final _scrollController = ScrollController();
+  final _zoom = TransformationController(); // PDF pages and the text page
   _PreviewStatus _status = _PreviewStatus.loading;
   bool _reportedDone = false;
   ({File file, Uint8List bytes})? _webViewFile; // DOC/PPT for iOS WKWebView
@@ -299,6 +311,10 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   bool _fetchingPages = false;
   int _pageCount = 0;
   int _currentPage = 1;
+
+  // Bundled page (DOCX/RTF pages, sheets, slides), reported by its script.
+  int _webPage = 0;
+  int _webPageCount = 0;
 
   // Search highlights drawn by Flutter (PDF and text page); the WebView keeps its own.
   int _searchGeneration = 0;
@@ -329,6 +345,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     widget.controller?._detach(this);
     _pdfSource?.dispose();
     _scrollController.dispose();
+    _zoom.dispose();
     super.dispose();
   }
 
@@ -386,6 +403,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     _pageCount = pages.pageCount;
     _storePages(0, pages);
     _setStatus(_PreviewStatus.loaded);
+    _pageChanged();
     if (_pageCount > pages.pages.length) unawaited(_loadPageSizes(source));
   }
 
@@ -497,10 +515,71 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       gap: _pageGap,
       pageHeights: _pageHeights(),
     );
-    if (page != _currentPage) setState(() => _currentPage = page);
+    if (page == _currentPage) return;
+    setState(() => _currentPage = page);
+    _pageChanged();
   }
 
-  // ---- Search (_SearchTarget) ----
+  void _pageChanged() {
+    widget.controller?._notify();
+    widget.onPageChanged?.call(currentPage, pageCount);
+  }
+
+  // ---- Pages and zoom (_PreviewTarget) ----
+
+  @override
+  int get currentPage => pageCount == 0 ? 0 : (_pdfSource != null ? _currentPage : _webPage);
+
+  @override
+  int get pageCount => _status != _PreviewStatus.loaded
+      ? 0
+      : _pdfSource != null
+      ? _pageCount
+      : _isWebDocument
+      ? _webPageCount
+      : 0;
+
+  @override
+  Future<void> jumpToPage(int page, {required bool animate}) async {
+    if (_isWebDocument) {
+      await _callPage('await goToPage(page, smooth);', {'page': page, 'smooth': animate});
+      return;
+    }
+    if (!_scrollController.hasClients) return;
+    // The page's top just under the top edge; a page shorter than the preview centred,
+    // so the page under the middle is this one.
+    final top = _pageTop(page - 1);
+    final height = _pageHeights()[page - 1];
+    final viewport = _scrollController.position.viewportDimension;
+    await _scrollTo(
+      math.min(top - _pagePadding.top, top + height / 2 - viewport / 2),
+      animate: animate,
+    );
+  }
+
+  @override
+  Future<void> zoom(double? factor) async {
+    final web = _isWebDocument ? _webController : null;
+    if (web != null) {
+      final scale = await web.getZoomScale() ?? 1;
+      final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
+      if ((to - scale).abs() > 0.01) await web.zoomBy(zoomFactor: to / scale);
+      return;
+    }
+    if (!mounted || (_pdfSource == null && _paragraphs.isEmpty)) return;
+    // Keep the point at the middle where it is, and the pages filling the view.
+    final size = context.size ?? Size.zero;
+    final scale = _zoom.value.getMaxScaleOnAxis();
+    final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
+    final shift = _zoom.value.getTranslation();
+    double fit(double t, double extent) =>
+        (extent / 2 - (extent / 2 - t) * to / scale).clamp(extent * (1 - to), 0.0);
+    _zoom.value = Matrix4.identity()
+      ..translateByDouble(fit(shift.x, size.width), fit(shift.y, size.height), 0, 1)
+      ..scaleByDouble(to, to, 1, 1);
+  }
+
+  // ---- Search (_PreviewTarget) ----
 
   bool get _isWebDocument => _webDocument != null && _webController != null && _paragraphs.isEmpty;
 
@@ -631,23 +710,25 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     return [for (var i = 0; i < _pageCount; i++) pageWidth * _aspectRatioOf(i)];
   }
 
-  /// Centres the match's first line; pages not yet rendered count at the first
-  /// page's shape, the same as the list lays them out.
+  /// Offset of page [index]'s top in the list, every page at its laid-out height.
+  double _pageTop(int index) =>
+      _pagePadding.top + _pageHeights().take(index).fold(0.0, (sum, h) => sum + h + _pageGap);
+
+  /// Centres the match's first line.
   void _scrollToPdfMatch(PdfTextMatch match) {
     if (!_scrollController.hasClients) return;
-    final position = _scrollController.position;
-    final pageWidth = (context.size?.width ?? 0) - _pagePadding.horizontal;
-    var top = _pagePadding.top;
-    for (var i = 0; i < match.page; i++) {
-      top += pageWidth * _aspectRatioOf(i) + _pageGap;
-    }
     final lineTop = match.rects.isEmpty ? 0.0 : match.rects.first.top;
-    final target = top + pageWidth * _aspectRatioOf(match.page) * lineTop;
-    final offset = (target - position.viewportDimension / 2).clamp(0.0, double.infinity);
-    if ((offset - position.pixels).abs() > 3 * position.viewportDimension) {
+    final target = _pageTop(match.page) + _pageHeights()[match.page] * lineTop;
+    _scrollTo(target - _scrollController.position.viewportDimension / 2);
+  }
+
+  Future<void> _scrollTo(double offset, {bool animate = true}) async {
+    final position = _scrollController.position;
+    offset = offset.clamp(0.0, double.infinity);
+    if (!animate || (offset - position.pixels).abs() > 3 * position.viewportDimension) {
       _scrollController.jumpTo(offset); // far: animating would render every page between
     } else {
-      _scrollController.animateTo(
+      await _scrollController.animateTo(
         offset,
         duration: const Duration(milliseconds: 250),
         curve: Curves.easeOut,
@@ -795,6 +876,15 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
           handlerName: 'doubleTap',
           callback: (args) => _webDoubleTap(controller, args),
         );
+        controller.addJavaScriptHandler(
+          handlerName: 'page',
+          callback: (args) {
+            if (!mounted) return;
+            _webPage = (args[0] as num).toInt();
+            _webPageCount = (args[1] as num).toInt();
+            _pageChanged();
+          },
+        );
       },
       onLoadStop: (controller, _) async {
         final document = _webDocument;
@@ -815,7 +905,11 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
               },
             )
             .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e'));
-        if (result?.value == true) return _setStatus(_PreviewStatus.loaded);
+        if (result?.value == true) {
+          _setStatus(_PreviewStatus.loaded);
+          _callPage('reportPage();'); // reports the first page, then every change
+          return;
+        }
         logPreview('${document.render} failed: ${result?.error}');
         await _showText(document.bytes);
       },
@@ -850,6 +944,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     }
     return Scrollbar(
       child: _Zoomable(
+        _zoom,
         SingleChildScrollView(
           padding: _pagePadding.copyWith(left: 16, right: 16),
           child: Container(
@@ -915,6 +1010,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       trackBorderColor: Colors.transparent,
       padding: const EdgeInsets.fromLTRB(0, 10, 4, 10),
       child: _Zoomable(
+        _zoom,
         ListView.separated(
           controller: _scrollController,
           padding: _pagePadding,
@@ -1244,8 +1340,10 @@ DocumentType? _detect((Uint8List, String) args) => detectDocumentType(args.$1, f
 // Pinch and double-tap zoom for the Flutter-drawn previews (PDF pages, text page);
 // the list keeps vertical scrolling, the viewer pans sideways once zoomed.
 class _Zoomable extends StatefulWidget {
-  const _Zoomable(this.child);
+  const _Zoomable(this.transform, this.child);
 
+  /// Owned by the preview, which also zooms for [DocumentPreviewController.zoomIn].
+  final TransformationController transform;
   final Widget child;
 
   @override
@@ -1253,18 +1351,12 @@ class _Zoomable extends StatefulWidget {
 }
 
 class _ZoomableState extends State<_Zoomable> {
-  final _transform = TransformationController();
   var _tap = Offset.zero;
-
-  @override
-  void dispose() {
-    _transform.dispose();
-    super.dispose();
-  }
 
   /// Zoomed in: back to fit. At fit: [_doubleTapZoom]x around the tapped point.
   void _toggle() {
-    _transform.value = _transform.value.getMaxScaleOnAxis() > 1.01
+    final transform = widget.transform;
+    transform.value = transform.value.getMaxScaleOnAxis() > 1.01
         ? Matrix4.identity()
         : (Matrix4.identity()
             ..translateByDouble(
@@ -1281,8 +1373,8 @@ class _ZoomableState extends State<_Zoomable> {
     onDoubleTapDown: (d) => _tap = d.localPosition,
     onDoubleTap: _toggle,
     child: InteractiveViewer(
-      transformationController: _transform,
-      maxScale: 5,
+      transformationController: widget.transform,
+      maxScale: _maxZoom,
       child: widget.child,
     ),
   );

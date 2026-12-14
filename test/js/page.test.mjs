@@ -319,3 +319,64 @@ test('pdf.js search returns matches with rectangles inside the page', async () =
   const exact = await run(window, 'pdfSearch("engineer", true, false, 0, 5)');
   assert.equal(exact.matches.length, 0, 'match case');
 });
+
+// ---- Pages: reported to Flutter as they pass the middle of the screen. ----
+/** A page whose elements sit at `tops` (document px) in a `height`-px screen. */
+function withLayout(window, selector, tops, height, scrollHeight) {
+  const root = { scrollTop: 0, clientHeight: height, scrollHeight };
+  Object.defineProperty(window.document, 'scrollingElement', { value: root });
+  window.document.querySelectorAll(selector).forEach((el, i) => {
+    const next = tops[i + 1] ?? scrollHeight;
+    el.getBoundingClientRect = () => ({ top: tops[i] - root.scrollTop, height: next - tops[i] - 12 });
+  });
+  window.reports = [];
+  window.flutter_inappwebview = { callHandler: (name, ...args) => window.reports.push([name, ...args]) };
+  return (scrollTop) => {
+    root.scrollTop = scrollTop;
+    window.dispatchEvent(new window.Event('scroll'));
+  };
+}
+
+test('DOCX pages: the page under the middle, reported once per change, the last at the end', async () => {
+  const window = await pageWith('<section class="docx">1</section><section class="docx">2</section><section class="docx">3</section>');
+  const scroll = withLayout(window, 'section.docx', [12, 1012, 2012], 600, 3000);
+  scroll(500); // nothing is reported before Flutter asks, once rendered
+  assert.deepEqual(window.reports, []);
+  scroll(0);
+  run(window, 'reportPage()');
+  scroll(100); // middle at 400: still page 1
+  scroll(800); // middle at 1100
+  scroll(2000); // middle at 2300
+  scroll(1500);
+  scroll(2400); // the end
+  assert.deepEqual(window.reports, [['page', 1, 3], ['page', 2, 3], ['page', 3, 3], ['page', 2, 3], ['page', 3, 3]]);
+});
+
+test('goToPage puts a tall page at the top and a short one in the middle', async () => {
+  const window = await pageWith('<section class="docx">1</section><section class="docx">2</section>');
+  withLayout(window, 'section.docx', [12, 1012], 600, 2000);
+  const options = [];
+  window.Element.prototype.scrollIntoView = function (o) { options.push([this.textContent, o.block, o.behavior]); };
+  await run(window, 'goToPage(2, true)');
+  await run(window, 'goToPage(9, true)'); // out of range: ignored
+  const sheets = await pageWith('<div class="sheet">A</div><div class="sheet">B</div>');
+  withLayout(sheets, '.sheet', [12, 112], 600, 300);
+  sheets.Element.prototype.scrollIntoView = function (o) { options.push([this.textContent, o.block, o.behavior]); };
+  await run(sheets, 'goToPage(1, false)');
+  assert.deepEqual(options, [['2', 'start', 'smooth'], ['A', 'center', 'auto']]);
+});
+
+test('sheets are pages: one per sheet', async () => {
+  const window = await openPage();
+  window.b64 = workbookBase64({ One: [['a']], Two: [['b']], Three: [['c']] });
+  await run(window, 'renderSheet(b64, 400)');
+  withLayout(window, '.sheet', [12, 512, 1012], 600, 1600);
+  run(window, 'reportPage()');
+  assert.deepEqual(window.reports, [['page', 1, 3]]);
+});
+
+test('slides that all fit on screen: the first is current, not the last', async () => {
+  const window = await pageWith('<div id="pptx"><div data-slide-index="0"></div><div data-slide-index="1"></div></div>');
+  withLayout(window, '#pptx [data-slide-index]', [12, 232], 800, 450);
+  assert.deepEqual(Array.from(run(window, 'currentPage()')), [1, 2]);
+});

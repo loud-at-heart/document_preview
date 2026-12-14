@@ -759,6 +759,55 @@
     return { pageCount: pdfDocument.numPages, matches };
   }
 
+  // ---- Pages: DOCX pages, the RTF page, sheets, slides. Called from Flutter. ----
+  function pages() {
+    return document.querySelectorAll('section.docx, #rtf-page, .sheet, #pptx [data-slide-index]');
+  }
+
+  // [page, count]: the 1-based page under the middle of the screen and the count.
+  // Zoomed in, the screen is the visual viewport, inside the layout one.
+  function currentPage() {
+    const all = pages();
+    const root = document.scrollingElement;
+    const view = window.visualViewport;
+    const [top, height] = view ? [view.pageTop, view.height] : [root.scrollTop, root.clientHeight];
+    // Everything on screen: the first page; scrolled to the end: the last.
+    if (root.scrollHeight <= height + 1) return [Math.min(1, all.length), all.length];
+    if (top + height >= root.scrollHeight - 1) return [all.length, all.length];
+    const middle = (view?.offsetTop ?? 0) + height / 2;
+    let page = 1;
+    all.forEach((el, i) => { if (el.getBoundingClientRect().top <= middle) page = i + 1; });
+    return [page, all.length];
+  }
+
+  // Tells Flutter the page and count from the first call (once rendered), then on
+  // every change.
+  let reportedPage = null;
+  function reportPage() {
+    const [page, count] = currentPage();
+    if (reportedPage === `${page}/${count}`) return;
+    reportedPage = `${page}/${count}`;
+    window.flutter_inappwebview?.callHandler('page', page, count);
+  }
+  const pageScrolled = () => reportedPage !== null && reportPage();
+  addEventListener('scroll', pageScrolled, { passive: true });
+  window.visualViewport?.addEventListener('scroll', pageScrolled);
+  window.visualViewport?.addEventListener('resize', pageScrolled);
+
+  // Scrolls page (1-based) to the top, or to the middle when it is shorter than the
+  // screen, so it is the page under the middle.
+  async function goToPage(page, smooth) {
+    const el = pages()[page - 1];
+    if (!el) return;
+    const options = {
+      behavior: smooth ? 'smooth' : 'auto',
+      block: el.getBoundingClientRect().height < document.scrollingElement.clientHeight ? 'center' : 'start',
+    };
+    // Slides draw as they near the screen: pptx-renderer mounts this one first.
+    if (pptxViewer) await pptxViewer.goToSlide(page - 1, options);
+    else el.scrollIntoView(options);
+  }
+
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
   // size changes in case the WebView is still 0px wide when the render finishes.
   function fitToWidth() {
