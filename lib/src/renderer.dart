@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -8,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
 import 'pdf_source.dart';
+import 'platform_native.dart' if (dart.library.js_interop) 'platform_web.dart';
 import 'text.dart';
 
 /// Bundled page that renders DOCX/RTF with docx-preview / rtf.js.
@@ -25,8 +25,9 @@ String? webRenderer(DocumentType? type) => switch (type) {
 };
 
 /// Renders PDF pages to JPEG bytes and searches PDF text with the OS renderer
-/// (Android PdfRenderer, iOS PDFKit), falling back to the bundled pdf.js where the OS
-/// can't (password-protected PDFs and text search before Android 15).
+/// (Android PdfRenderer, iOS and macOS PDFKit), falling back to the bundled pdf.js where
+/// the OS can't (password-protected PDFs and text search before Android 15). On web,
+/// which has no files, use [DocumentPreview.bytes] and [DocumentThumbnail.loadBytes].
 abstract final class DocumentRenderer {
   static const _channel = MethodChannel('document_preview');
 
@@ -88,10 +89,10 @@ abstract final class DocumentRenderer {
     }
   }
 
-  /// First-page thumbnail of a legacy DOC from iOS Quick Look, as JPEG bytes. Null on
-  /// Android (no renderer) or when Quick Look can't draw it. [size] is in pixels.
+  /// First-page thumbnail of a legacy DOC from Quick Look (iOS, macOS), as JPEG bytes.
+  /// Null on Android (no renderer) or when Quick Look can't draw it. [size] is in pixels.
   static Future<Uint8List?> quickLookThumbnail(File file, {required Size size}) async {
-    if (!Platform.isIOS) return null;
+    if (!Platform.isIOS && !Platform.isMacOS) return null;
     try {
       return await _channel.invokeMethod<Uint8List>('thumbnail', {
         'path': file.path,
@@ -163,6 +164,10 @@ abstract final class DocumentRenderer {
     }
   }
 }
+
+/// Whether [bytes] start with the `%PDF-` header.
+bool isPdf(Uint8List bytes) =>
+    bytes.length >= 5 && String.fromCharCodes(bytes.sublist(0, 5)) == '%PDF-';
 
 /// Sniffs the `%PDF-` header: files don't always keep a `.pdf` extension, and a
 /// failed download can leave an HTML error page behind.

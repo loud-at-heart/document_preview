@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'platform_native.dart' if (dart.library.js_interop) 'platform_web.dart';
 import 'renderer.dart';
 
 /// Thrown when a PDF needs a password: none was given ([incorrect] false) or the one
@@ -64,12 +64,13 @@ bool _isPasswordError(PlatformException e) =>
     e.code == 'PASSWORD_REQUIRED' || e.code == 'PASSWORD_INCORRECT';
 
 /// An open PDF, drawn by the OS renderer or, where that can't open it (a protected PDF
-/// before Android 15), by the bundled pdf.js in a headless WebView. pdf.js also
-/// searches PDFs the OS renderer draws but can't search.
+/// before Android 15, any PDF on web), by the bundled pdf.js in a headless WebView
+/// (an iframe on web). pdf.js also searches PDFs the OS renderer draws but can't search.
 class PdfSource {
   PdfSource._(this.file, this.password, this._renderer, this._session);
 
-  final File file;
+  /// Null when opened from bytes ([openBytes]): pdf.js does everything.
+  final File? file;
   final String? password;
 
   /// Keeps the file open natively between this source's calls; closed by [dispose].
@@ -117,7 +118,31 @@ class PdfSource {
         return null;
       }
     }
-    final js = await _PdfJs.open(await file.readAsBytes(), password);
+    return _openJs(file, await file.readAsBytes(), password, width, firstPage, maxPages, session);
+  }
+
+  /// [open] for a PDF in memory, with pdf.js: how web opens PDFs (no file paths there).
+  static Future<(PdfSource, PdfPages)?> openBytes(
+    Uint8List bytes, {
+    String? password,
+    required int width,
+    int firstPage = 0,
+    int maxPages = 10,
+  }) async {
+    if (!isPdf(bytes)) return null;
+    return _openJs(null, bytes, password, width, firstPage, maxPages, ++_sessions);
+  }
+
+  static Future<(PdfSource, PdfPages)?> _openJs(
+    File? file,
+    Uint8List bytes,
+    String? password,
+    int width,
+    int firstPage,
+    int maxPages,
+    int session,
+  ) async {
+    final js = await _PdfJs.open(bytes, password);
     if (js == null) return null;
     final pages = await js.render(firstPage, maxPages, width);
     if (pages == null) {
@@ -137,7 +162,7 @@ class PdfSource {
     final js = _renderer;
     if (js != null) return js.render(first, count, width);
     try {
-      return await _nativeRender(file, password, width, first, count, _session);
+      return await _nativeRender(file!, password, width, first, count, _session);
     } on PlatformException catch (e) {
       logPreview('Render failed: $e');
       return null;
@@ -152,7 +177,7 @@ class PdfSource {
     if (js != null) return js.pageSizes();
     try {
       final result = await _channel.invokeMapMethod<String, dynamic>('pageSizes', {
-        'path': file.path,
+        'path': file!.path,
         'password': password,
         'session': _session,
       });
@@ -181,7 +206,7 @@ class PdfSource {
     if (native) {
       try {
         final result = await _channel.invokeMapMethod<String, dynamic>('searchPdf', {
-          'path': file.path,
+          'path': file!.path,
           'password': password,
           'query': query,
           'caseSensitive': caseSensitive,
@@ -202,7 +227,7 @@ class PdfSource {
     final js =
         _renderer ??
         await (_searcher ??= () async {
-          final js = await _PdfJs.open(await file.readAsBytes(), password);
+          final js = await _PdfJs.open(await file!.readAsBytes(), password);
           if (_disposed) await js?.dispose(); // disposed while opening
           return _disposed ? null : js;
         }());
@@ -212,7 +237,7 @@ class PdfSource {
   Future<void> dispose() async {
     if (_disposed) return;
     _disposed = true;
-    await _closeSession(_session);
+    if (file != null) await _closeSession(_session);
     await _renderer?.dispose();
     await (await _searcher)?.dispose();
   }
@@ -278,16 +303,20 @@ PdfSearchResult _searchResult(Map<dynamic, dynamic> result) {
   );
 }
 
-/// pdf.js in a headless WebView running the bundled page (pdfOpen, pdfRender, pdfSearch
-/// in assets/document_preview.html).
+/// pdf.js in the bundled page (pdfOpen, pdfRender, pdfSearch in
+/// assets/document_preview.html): a headless WebView, or a hidden iframe on web.
 class _PdfJs {
-  _PdfJs._(this._webView, this._controller);
+  _PdfJs._(this._call, this.dispose);
 
-  final HeadlessInAppWebView _webView;
-  final InAppWebViewController _controller;
+  /// Runs an async function body in the page; throws the page's error.
+  final Future<Object?> Function(String body, Map<String, Object?> args) _call;
+  final Future<void> Function() dispose;
 
-  /// Null when pdf.js can't read the file. Throws [DocumentPasswordException].
-  static Future<_PdfJs?> open(Uint8List bytes, String? password) async {
+  static Future<_PdfJs> _start() async {
+    if (kIsWeb) {
+      final page = await WebPage.hidden();
+      return _PdfJs._(page.call, () async => page.dispose());
+    }
     final ready = Completer<InAppWebViewController>();
     final webView = HeadlessInAppWebView(
       initialFile: documentPreviewHtml,
@@ -300,23 +329,34 @@ class _PdfJs {
     try {
       await webView.run();
       final controller = await ready.future.timeout(const Duration(seconds: 20));
-      final result = await controller.callAsyncJavaScript(
-        functionBody: 'return await pdfOpen(b64, password);',
-        arguments: {'b64': base64Encode(bytes), 'password': password},
-      );
-      final value = result?.value as Map?;
+      return _PdfJs._((body, args) async {
+        final result = await controller.callAsyncJavaScript(functionBody: body, arguments: args);
+        if (result?.error case final error?) throw StateError(error);
+        return result?.value;
+      }, webView.dispose);
+    } catch (_) {
+      await webView.dispose();
+      rethrow;
+    }
+  }
+
+  /// Null when pdf.js can't read the file. Throws [DocumentPasswordException].
+  static Future<_PdfJs?> open(Uint8List bytes, String? password) async {
+    _PdfJs? js;
+    try {
+      js = await _start();
+      final value = await js._call('return await pdfOpen(b64, password);', {
+        'b64': base64Encode(bytes),
+        'password': password,
+      }) as Map?;
       final passwordState = value?['password'];
       if (passwordState != null) {
         throw DocumentPasswordException(incorrect: passwordState == 'incorrect');
       }
-      if (value?['pageCount'] == null) {
-        logPreview('pdf.js could not open the file: ${result?.error}');
-        await webView.dispose();
-        return null;
-      }
-      return _PdfJs._(webView, controller);
+      if (value?['pageCount'] == null) throw StateError('pdf.js could not open the file');
+      return js;
     } catch (e) {
-      await webView.dispose();
+      await js?.dispose();
       if (e is DocumentPasswordException) rethrow;
       logPreview('pdf.js failed: $e');
       return null;
@@ -325,11 +365,11 @@ class _PdfJs {
 
   Future<PdfPages?> render(int first, int count, int width) async {
     try {
-      final result = await _controller.callAsyncJavaScript(
-        functionBody: 'return await pdfRender(first, count, width);',
-        arguments: {'first': first, 'count': count, 'width': width},
-      );
-      final value = result?.value as Map?;
+      final value = await _call('return await pdfRender(first, count, width);', {
+        'first': first,
+        'count': count,
+        'width': width,
+      }) as Map?;
       final pages = (value?['pages'] as List? ?? const []).cast<Map<dynamic, dynamic>>();
       if (pages.isEmpty) return null;
       return (
@@ -351,17 +391,16 @@ class _PdfJs {
     int count,
   ) async {
     try {
-      final result = await _controller.callAsyncJavaScript(
-        functionBody: 'return await pdfSearch(query, caseSensitive, wholeWord, first, count);',
-        arguments: {
+      final value = await _call(
+        'return await pdfSearch(query, caseSensitive, wholeWord, first, count);',
+        {
           'query': query,
           'caseSensitive': caseSensitive,
           'wholeWord': wholeWord,
           'first': first,
           'count': count,
         },
-      );
-      final value = result?.value as Map?;
+      ) as Map?;
       return value == null ? null : _searchResult(value);
     } catch (e) {
       logPreview('pdf.js search failed: $e');
@@ -371,15 +410,11 @@ class _PdfJs {
 
   Future<List<double>?> pageSizes() async {
     try {
-      final result = await _controller.callAsyncJavaScript(
-        functionBody: 'return await pdfSizes();',
-      );
-      return [for (final r in (result?.value as List? ?? const [])) (r as num).toDouble()];
+      final value = await _call('return await pdfSizes();', const {});
+      return [for (final r in (value as List? ?? const [])) (r as num).toDouble()];
     } catch (e) {
       logPreview('pdf.js page sizes failed: $e');
       return null;
     }
   }
-
-  Future<void> dispose() => _webView.dispose();
 }

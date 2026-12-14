@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -9,6 +8,7 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'pdf_source.dart';
+import 'platform_native.dart' if (dart.library.js_interop) 'platform_web.dart';
 import 'renderer.dart';
 import 'search.dart';
 import 'text.dart';
@@ -21,23 +21,35 @@ const _ink = Color(0xFF17142A);
 const _inkSecondary = Color(0xFF59566C);
 const _doubleTapZoom = 2.5;
 
-/// First-page thumbnail of a document (PDF natively; DOCX, RTF, XLSX, XLS, CSV and
-/// PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS). Shows
-/// [fallback] while loading and whenever no thumbnail can be made (DOC/PPT on
-/// Android, a protected PDF without its [password], load or render failure). Key it
-/// by file so it reloads on change.
+/// First-page thumbnail of a document (PDF natively, pdf.js on web; DOCX, RTF, XLSX,
+/// XLS, CSV and PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS
+/// and macOS). Shows [fallback] while loading and whenever no thumbnail can be made
+/// (DOC/PPT on Android and web, anything but PDF on web, a protected PDF without its
+/// [password], load or render failure). Key it by file so it reloads on change.
+///
+/// Give exactly one of [load] (a local file) and [loadBytes] (the content: the only
+/// way on web).
 class DocumentThumbnail extends StatefulWidget {
   const DocumentThumbnail({
     super.key,
-    required this.load,
+    this.load,
+    this.loadBytes,
+    this.fileName,
     required this.fallback,
     this.size = const Size(66, 90),
     this.spacing = 12,
     this.password,
-  });
+  }) : assert((load == null) != (loadBytes == null), 'give one of load and loadBytes');
 
   /// Called once to get the local file.
-  final Future<File?> Function() load;
+  final Future<File?> Function()? load;
+
+  /// Called once to get the document's content, instead of [load].
+  final Future<Uint8List?> Function()? loadBytes;
+
+  /// Name of the [loadBytes] document, e.g. `report.docx`: its extension tells the
+  /// type of files that content alone doesn't (CSV, TSV).
+  final String? fileName;
 
   final Widget fallback;
 
@@ -64,31 +76,63 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
   }
 
   Future<void> _render() async {
-    final File? file;
+    File? file, temp;
     try {
-      file = await widget.load();
+      if (widget.load case final load?) {
+        file = await load();
+      } else {
+        final bytes = await widget.loadBytes!();
+        if (kIsWeb) return await _renderBytes(bytes);
+        if (bytes != null) file = temp = await writeTempFile(bytes, widget.fileName);
+      }
     } catch (e) {
       return logPreview('Thumbnail: could not load file: $e'); // keeps the fallback
     }
-    if (!mounted || file == null) return;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
-    final width = (widget.size.width * dpr).round();
-    final PdfPages? rendered;
     try {
-      rendered = await DocumentRenderer.renderPdf(
-        file,
-        width: width,
+      if (!mounted || file == null) return;
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final width = (widget.size.width * dpr).round();
+      final PdfPages? rendered;
+      try {
+        rendered = await DocumentRenderer.renderPdf(
+          file,
+          width: width,
+          maxPages: 1,
+          password: widget.password,
+        );
+      } on DocumentPasswordException {
+        return; // protected: keeps the fallback
+      }
+      final page =
+          rendered?.pages.first ??
+          await DocumentRenderer.snapshotDocument(file) ??
+          await DocumentRenderer.quickLookThumbnail(file, size: widget.size * dpr);
+      if (mounted && page != null) setState(() => _page = page);
+    } finally {
+      if (temp != null) unawaited(deleteTempFile(temp));
+    }
+  }
+
+  /// Web: PDFs through pdf.js.
+  // ponytail: other formats keep the fallback on web: browsers can't screenshot the
+  // rendered page (DocumentRenderer.snapshotDocument). Upgrade: rasterise the page's
+  // DOM in the iframe (SVG foreignObject to canvas).
+  Future<void> _renderBytes(Uint8List? bytes) async {
+    if (bytes == null || !mounted) return;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    try {
+      final opened = await PdfSource.openBytes(
+        bytes,
+        width: (widget.size.width * dpr).round(),
         maxPages: 1,
         password: widget.password,
       );
+      if (opened == null) return;
+      await opened.$1.dispose();
+      if (mounted) setState(() => _page = opened.$2.pages.first);
     } on DocumentPasswordException {
       return; // protected: keeps the fallback
     }
-    final page =
-        rendered?.pages.first ??
-        await DocumentRenderer.snapshotDocument(file) ??
-        await DocumentRenderer.quickLookThumbnail(file, size: widget.size * dpr);
-    if (mounted && page != null) setState(() => _page = page);
   }
 
   @override
@@ -162,23 +206,26 @@ class DocumentPasswordRequest {
   final void Function(String password) submit;
 }
 
-/// Scrollable preview of a local document, with loading, loaded, password and
-/// "Preview not available" states. Search it with a [DocumentPreviewController].
+/// Scrollable preview of a document, a local [file] or its [bytes], with loading,
+/// loaded, password and "Preview not available" states. Search it with a
+/// [DocumentPreviewController].
 ///
 /// | Format | Rendered by |
 /// |---|---|
-/// | PDF | OS renderer ([DocumentRenderer]), pages in a Flutter ListView; pdf.js for protected PDFs before Android 15 |
-/// | DOCX/DOCM, RTF | docx-preview / rtf.js in a WebView; text fallback |
+/// | PDF | OS renderer ([DocumentRenderer]), pages in a Flutter ListView; pdf.js for protected PDFs before Android 15 and on web |
+/// | DOCX/DOCM, RTF | docx-preview / rtf.js in a WebView (an iframe on web); text fallback |
 /// | XLSX/XLSM, XLS, CSV/TSV | SheetJS in a WebView (values and merges, no styles) |
 /// | PPTX/PPTM | pptx-renderer in a WebView |
-/// | DOC, PPT | iOS: WKWebView (native Office rendering). Android: text only |
+/// | DOC, PPT | iOS: WKWebView (native Office rendering). Android, macOS, web: text only |
 ///
 /// Colours and text styles come from [DocumentPreviewTheme], which follows the app's
 /// theme; the builders replace whole states.
 class DocumentPreview extends StatefulWidget {
   const DocumentPreview({
     super.key,
-    required this.file,
+    this.file,
+    this.bytes,
+    this.fileName,
     this.controller,
     this.password,
     this.onLoadingDone,
@@ -200,11 +247,20 @@ class DocumentPreview extends StatefulWidget {
     this.unavailableBuilder,
     this.passwordBuilder,
     this.pageIndicatorBuilder,
-  });
+  }) : assert((file == null) != (bytes == null), 'give one of file and bytes');
 
   /// Resolves to the file to preview; null shows "Preview not available".
-  /// Create it once (e.g. in initState), not in build.
-  final Future<File?> file;
+  /// Create it once (e.g. in initState), not in build. Not on web: use [bytes].
+  final Future<File?>? file;
+
+  /// Resolves to the document's content, instead of [file]: how web previews
+  /// documents (it has no file paths), and on any platform for documents in memory
+  /// (downloads, pickers, assets). Null shows "Preview not available". Create it once.
+  final Future<Uint8List?>? bytes;
+
+  /// Name of the [bytes] document, e.g. `report.docx`: its extension tells the type
+  /// of files that content alone doesn't (CSV, TSV).
+  final String? fileName;
 
   /// Searches the document; see [DocumentSearchBar] for a ready-made search UI.
   final DocumentPreviewController? controller;
@@ -286,6 +342,8 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   ({Uint8List bytes, String render})? _webDocument; // for the bundled JS renderers
   InAppWebViewController? _webController;
   bool _webRenderStarted = false;
+  WebPage? _webPage; // the bundled page on web, in place of _webController
+  File? _tempFile; // [DocumentPreview.bytes] on disk, for the OS renderers
 
   // PDF
   late String? _password = widget.password;
@@ -328,6 +386,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   void dispose() {
     widget.controller?._detach(this);
     _pdfSource?.dispose();
+    if (_tempFile case final file?) deleteTempFile(file);
     _scrollController.dispose();
     super.dispose();
   }
@@ -342,20 +401,36 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     }
   }
 
+  /// The file to preview or, on web (no files), its bytes. Bytes elsewhere go to a
+  /// temp file, for the OS renderers.
+  Future<(File?, Uint8List?)> _document() async {
+    if (widget.file case final file?) return (await file, null);
+    final bytes = await widget.bytes;
+    if (bytes == null || kIsWeb) return (null, bytes);
+    return (_tempFile ??= await writeTempFile(bytes, widget.fileName), null);
+  }
+
   Future<void> _loadPreview() async {
-    final file = await widget.file;
+    final (file, bytes) = await _document();
     if (!mounted) return;
-    if (file == null) return _setStatus(_PreviewStatus.unavailable);
+    if (file == null && bytes == null) return _setStatus(_PreviewStatus.unavailable);
 
     final width = MediaQuery.sizeOf(context).width * MediaQuery.devicePixelRatioOf(context);
     final (PdfSource, PdfPages)? opened;
     try {
-      opened = await PdfSource.open(
-        file,
-        password: _password,
-        width: width.round(),
-        maxPages: _batchPages,
-      );
+      opened = file != null
+          ? await PdfSource.open(
+              file,
+              password: _password,
+              width: width.round(),
+              maxPages: _batchPages,
+            )
+          : await PdfSource.openBytes(
+              bytes!,
+              password: _password,
+              width: width.round(),
+              maxPages: _batchPages,
+            );
     } on DocumentPasswordException catch (e) {
       _passwordIncorrect = e.incorrect;
       return _setStatus(_PreviewStatus.password);
@@ -365,18 +440,21 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       return;
     }
     if (opened == null) {
-      // Everything but PDF: the bundled JS renderers in a WebView, same look on both
-      // platforms. Legacy DOC/PPT have no JS renderer: iOS's WKWebView opens them
-      // natively, Android shows their text. WebViews stay loading until they report.
-      final bytes = await file.readAsBytes();
+      // Everything but PDF: the bundled JS renderers in a WebView (an iframe on web),
+      // same look everywhere. Legacy DOC/PPT have no JS renderer: iOS's WKWebView
+      // opens them natively, other platforms show their text. WebViews stay loading
+      // until they report.
+      final data = bytes ?? await file!.readAsBytes();
       if (!mounted) return;
-      final type = await compute(_detect, (bytes, file.path));
+      final type = await compute(_detect, (data, file?.path ?? widget.fileName ?? ''));
       if (!mounted) return;
       final render = webRenderer(type);
-      if (render != null) return setState(() => _webDocument = (bytes: bytes, render: render));
+      if (render != null) return setState(() => _webDocument = (bytes: data, render: render));
       if (type == DocumentType.doc || type == DocumentType.ppt) {
-        if (Platform.isIOS) return setState(() => _webViewFile = (file: file, bytes: bytes));
-        return _showText(bytes);
+        if (file != null && Platform.isIOS) {
+          return setState(() => _webViewFile = (file: file, bytes: data));
+        }
+        return _showText(data);
       }
       return _setStatus(_PreviewStatus.unavailable);
     }
@@ -502,7 +580,8 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
 
   // ---- Search (_SearchTarget) ----
 
-  bool get _isWebDocument => _webDocument != null && _webController != null && _paragraphs.isEmpty;
+  bool get _isWebDocument =>
+      _webDocument != null && (_webController != null || _webPage != null) && _paragraphs.isEmpty;
 
   @override
   bool get searchable =>
@@ -580,9 +659,10 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     Map<String, dynamic> args = const {},
   ]) {
     final call = _pageCalls.then(
-      (_) => _webController!
-          .callAsyncJavaScript(functionBody: body, arguments: args)
-          .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e')),
+      (_) =>
+          (_webPage?.call(body, args).then((value) => CallAsyncJavaScriptResult(value: value)) ??
+                  _webController!.callAsyncJavaScript(functionBody: body, arguments: args))
+              .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e')),
     );
     _pageCalls = call;
     return call;
@@ -778,6 +858,19 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   /// Rendered offline by the bundled scripts (assets/document_preview.html).
   /// DOCX/RTF fall back to the text reader if they fail.
   Widget _buildDocumentWebView() {
+    if (kIsWeb) {
+      return WebPage.view((page) {
+        _webPage = page;
+        // Links open in a new tab; the iframe only ever shows the document.
+        page.call(
+          "document.addEventListener('click', (e) => {"
+          "  const a = e.target.closest && e.target.closest('a[href]');"
+          "  if (a && !a.getAttribute('href').startsWith('#')) { a.target = '_blank'; a.rel = 'noopener'; }"
+          '}, true);',
+        );
+        _renderWebDocument();
+      });
+    }
     return InAppWebView(
       initialFile: documentPreviewHtml,
       initialSettings: InAppWebViewSettings(
@@ -796,30 +889,30 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
           callback: (args) => _webDoubleTap(controller, args),
         );
       },
-      onLoadStop: (controller, _) async {
-        final document = _webDocument;
-        if (_webRenderStarted || document == null) return; // onLoadStop can fire twice
-        _webRenderStarted = true;
-        final result = await controller
-            .callAsyncJavaScript(
-              functionBody:
-                  "document.body.classList.toggle('wrap-cells', wrap);"
-                  'for (const [k, v] of Object.entries(colors)) '
-                  "document.documentElement.style.setProperty('--dp-' + k, v);"
-                  'return await ${document.render}(b64, width);',
-              arguments: {
-                'b64': base64Encode(document.bytes),
-                'width': context.size?.width ?? 0,
-                'wrap': widget.wrapSheetText,
-                'colors': _cssColors(DocumentPreviewTheme.of(context)),
-              },
-            )
-            .catchError((Object e) => CallAsyncJavaScriptResult(error: '$e'));
-        if (result?.value == true) return _setStatus(_PreviewStatus.loaded);
-        logPreview('${document.render} failed: ${result?.error}');
-        await _showText(document.bytes);
+      onLoadStop: (_, _) => _renderWebDocument(),
+    );
+  }
+
+  /// Draws the document in the loaded page.
+  Future<void> _renderWebDocument() async {
+    final document = _webDocument;
+    if (_webRenderStarted || document == null || !mounted) return; // load can fire twice
+    _webRenderStarted = true;
+    final result = await _callPage(
+      "document.body.classList.toggle('wrap-cells', wrap);"
+      'for (const [k, v] of Object.entries(colors)) '
+      "document.documentElement.style.setProperty('--dp-' + k, v);"
+      'return await ${document.render}(b64, width);',
+      {
+        'b64': base64Encode(document.bytes),
+        'width': context.size?.width ?? 0,
+        'wrap': widget.wrapSheetText,
+        'colors': _cssColors(DocumentPreviewTheme.of(context)),
       },
     );
+    if (result?.value == true) return _setStatus(_PreviewStatus.loaded);
+    logPreview('${document.render} failed: ${result?.error}');
+    await _showText(document.bytes);
   }
 
   /// Mobile WebKit/Chromium drop native double-tap zoom on width=device-width pages,

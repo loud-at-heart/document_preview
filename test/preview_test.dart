@@ -110,6 +110,24 @@ void main() {
     );
   });
 
+  testWidgets('bytes: drawn by the OS renderer from a temp file, removed on dispose', (
+    tester,
+  ) async {
+    native.protected = false;
+    await tester.pumpWidget(
+      _app(
+        DocumentPreview(bytes: Future.value(pdf.readAsBytesSync()), fileName: 'report.pdf'),
+      ),
+    );
+    await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+    final path = native.calls.firstWhere((c) => c.method == 'renderPdf').arguments['path'] as String;
+    expect(path, endsWith('/report.pdf'));
+    expect(File(path).existsSync(), isTrue);
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    expect(File(path).existsSync(), isFalse);
+  });
+
   group('password', () {
     testWidgets('asks, rejects a wrong password, opens with the right one', (tester) async {
       var done = 0;
