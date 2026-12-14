@@ -12,12 +12,21 @@ import UIKit
 /// - `searchPdf(path, password, query, caseSensitive, wholeWord, firstPage, maxPages)` ->
 ///   `{pageCount, matches: [{page, rects}]}`, rects flat `[left, top, right, bottom, ...]`
 ///   as fractions of the page.
+/// - `pageSizes(path, password)` -> `{pageCount, aspectRatios}` for every page.
+/// - `closePdf(session)`: the PDF calls take an optional `session`; with one, the
+///   document stays open for that session's next calls (a preview's page batches).
 /// - `thumbnail(path, width, height)` -> Quick Look JPEG (legacy .doc).
 ///
 /// Protected files fail with `PASSWORD_REQUIRED` / `PASSWORD_INCORRECT`; other failures
 /// resolve to nil.
 public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
     private static let defaultPages = 10
+    /// PDF work runs here, one call at a time: a session's document is never drawn from
+    /// two threads at once.
+    private static let queue = DispatchQueue(label: "document_preview.pdf", qos: .userInitiated)
+    /// Open documents by session, most recently used last; used on `queue` only.
+    private static var sessions: [(id: Int, path: String, password: String?, document: PDFDocument)] = []
+    private static let sessionLimit = 4
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "document_preview", binaryMessenger: registrar.messenger())
@@ -28,7 +37,14 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         switch call.method {
         case "capabilities": return result(["password": true, "search": true])
         case "thumbnail": return Self.thumbnail(call.arguments, result: result)
-        case "renderPdf", "searchPdf": break
+        case "closePdf":
+            let session = (call.arguments as? [String: Any])?["session"] as? Int
+            Self.queue.async {
+                Self.sessions.removeAll { $0.id == session }
+                DispatchQueue.main.async { result(nil) }
+            }
+            return
+        case "renderPdf", "searchPdf", "pageSizes": break
         default: return result(FlutterMethodNotImplemented)
         }
         guard let args = call.arguments as? [String: Any], let path = args["path"] as? String else {
@@ -42,18 +58,49 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         let query = args["query"] as? String ?? ""
         let caseSensitive = args["caseSensitive"] as? Bool ?? false
         let wholeWord = args["wholeWord"] as? Bool ?? false
-        DispatchQueue.global(qos: .userInitiated).async {
+        let session = args["session"] as? Int
+        Self.queue.async {
             let reply: Any?
-            switch Self.open(path: path, password: password) {
+            switch Self.document(path: path, password: password, session: session) {
             case let document as PDFDocument:
-                reply = call.method == "renderPdf"
-                    ? Self.render(document, width: width, firstPage: firstPage, maxPages: maxPages)
-                    : Self.search(document, query: query, caseSensitive: caseSensitive,
-                                  wholeWord: wholeWord, firstPage: firstPage, maxPages: maxPages)
+                switch call.method {
+                case "renderPdf":
+                    reply = Self.render(document, width: width, firstPage: firstPage, maxPages: maxPages)
+                case "pageSizes":
+                    reply = Self.pageSizes(document)
+                default:
+                    reply = Self.search(document, query: query, caseSensitive: caseSensitive,
+                                        wholeWord: wholeWord, firstPage: firstPage, maxPages: maxPages)
+                }
             case let other: reply = other // FlutterError or nil
             }
             DispatchQueue.main.async { result(reply) }
         }
+    }
+
+    /// The session's open document, or [open] it (kept for the session when there is one).
+    private static func document(path: String, password: String?, session: Int?) -> Any? {
+        if let session, let i = sessions.firstIndex(where: { $0.id == session }) {
+            let entry = sessions.remove(at: i)
+            if entry.path == path && entry.password == password {
+                sessions.append(entry) // most recently used
+                return entry.document
+            }
+        }
+        let opened = open(path: path, password: password)
+        if let session, let document = opened as? PDFDocument {
+            sessions.append((session, path, password, document))
+            if sessions.count > sessionLimit { sessions.removeFirst() }
+        }
+        return opened
+    }
+
+    private static func pageSizes(_ document: PDFDocument) -> [String: Any] {
+        let ratios: [Double] = (0..<document.pageCount).map { index in
+            guard let bounds = document.page(at: index)?.bounds(for: .mediaBox), bounds.width > 0 else { return 1.414 }
+            return Double(bounds.height / bounds.width)
+        }
+        return ["pageCount": document.pageCount, "aspectRatios": ratios]
     }
 
     /// The unlocked PDFDocument; nil when it can't be read; a FlutterError when locked.
@@ -91,7 +138,6 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         }
     }
 
-    // ponytail: reopens the document per call; cache it if batch latency shows up.
     private static func render(_ document: PDFDocument, width: CGFloat, firstPage: Int, maxPages: Int) -> [String: Any]? {
         var aspectRatios: [Double] = []
         let end = min(document.pageCount, firstPage + maxPages)

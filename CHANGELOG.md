@@ -1,3 +1,13 @@
+## Unreleased
+
+* PDFs stay open between page batches on Android and iOS instead of being reopened
+  for every batch, and are closed with the preview.
+* PDFs mixing page sizes: pages not drawn yet are laid out at their own size, so
+  nothing shifts as they load, and the page badge follows pages of any height.
+  `currentDocumentPage` takes optional `pageHeights`.
+* Spreadsheets: a merged cell crossing a 200-row chunk boundary is drawn whole.
+* PDF search on older Android (pdf.js): highlights fit rotated and vertical text.
+
 ## 0.3.0
 
 * Password-protected PDFs: the preview asks for the password (and says when it's wrong).
@@ -22,6 +32,11 @@
   documents were cropped to a few enlarged words.
 * Example app: a samples gallery with format filters, and previews either full screen
   or in a bottom sheet (file header, search, browsing, a first-time pinch-to-zoom hint).
+* The password prompt's submit button is a round arrow beside the field, shown once
+  something is typed; the keyboard's Go key submits too. `passwordButtonStyle` now
+  styles this `IconButton.filled` (was a `FilledButton`), and `passwordSubmitLabel` is
+  its tooltip.
+* iOS: legacy `.doc`/`.ppt` render on a white page, readable in dark mode.
 
 ## 0.2.0
 

@@ -210,6 +210,40 @@ test('a chunk drawn by a search is not drawn again when the end marker fires', a
   assert.equal(window.document.querySelectorAll('.sheet table').length, 2);
 });
 
+test('a merged cell crossing a chunk boundary is drawn whole', async () => {
+  const rows = Array.from({ length: 450 }, (_, r) => [r === 300 ? 'mid' : `a${r}`, r === 449 ? 'last' : `b${r}`]);
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  sheet['!merges'] = [
+    { s: { r: 194, c: 0 }, e: { r: 204, c: 0 } }, // crosses the first chunk's end (199)
+    { s: { r: 390, c: 1 }, e: { r: 410, c: 1 } }, // crosses the next one's (404)
+  ];
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, sheet, 'S');
+  const window = await openPage();
+  window.b64 = Buffer.from(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' })).toString('base64');
+  await run(window, 'renderSheet(b64, 400)');
+  await run(window, 'sheetsReady');
+  const first = window.document.querySelector('.sheet table');
+  assert.deepEqual({ ...first.chunk, state: undefined }, { from: 0, to: 204, state: undefined });
+  assert.equal(first.rows.length, 205);
+  assert.equal(first.querySelector('[id="sjs-A195"]').rowSpan, 11, 'merge drawn whole');
+
+  // Reaching row 449 lays a blank over the next chunk, which runs to the second merge's end.
+  assert.equal(await run(window, 'searchDocument("last", false, false)'), 1);
+  await run(window, 'showMatch(0)');
+  const blank = Array.from(window.document.querySelectorAll('.sheet > div')).find((d) => d.chunk);
+  assert.deepEqual([blank.chunk.from, blank.chunk.to], [205, 410]);
+  const tables = window.document.querySelectorAll('.sheet table');
+  assert.deepEqual([tables[1].chunk.from, tables[1].chunk.to], [411, 449]);
+
+  // Row 300 draws that chunk, with the merge whole.
+  assert.equal(await run(window, 'searchDocument("mid", false, false)'), 1);
+  await run(window, 'showMatch(0)');
+  const middle = window.document.querySelector('mark.dp-current').closest('table');
+  assert.equal(middle.rows.length, 206);
+  assert.equal(middle.querySelector('[id="sjs-B391"]').rowSpan, 21);
+});
+
 // ---- pdf.js: passwords and text search (rendering needs a canvas: device tests). ----
 const pdfBase64 = (name) => readFileSync(join(root, 'example', 'assets', name)).toString('base64');
 
@@ -219,6 +253,50 @@ test('pdf.js reports a missing or wrong password, then opens with the right one'
   assert.deepEqual({ ...await run(window, 'pdfOpen(b64, null)') }, { password: 'required' });
   assert.deepEqual({ ...await run(window, 'pdfOpen(b64, "nope")') }, { password: 'incorrect' });
   assert.deepEqual({ ...await run(window, 'pdfOpen(b64, "secret")') }, { pageCount: 1 });
+});
+
+// A one-page PDF (200 x 400 pt) with `text` drawn by `matrix` (a b c d e f), for search tests.
+function pdfWithText(text, matrix) {
+  const content = `BT /F1 20 Tf ${matrix} Tm (${text}) Tj ET`;
+  const objects = [
+    '<< /Type /Catalog /Pages 2 0 R >>',
+    '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 400] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>',
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+  ];
+  let pdf = '%PDF-1.4\n';
+  const offsets = objects.map((body, i) => {
+    const at = pdf.length;
+    pdf += `${i + 1} 0 obj\n${body}\nendobj\n`;
+    return at;
+  });
+  const xref = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  pdf += offsets.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('');
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`;
+  return Buffer.from(pdf, 'latin1').toString('base64');
+}
+
+test('pdf.js search boxes rotated text: tall for vertical, wide for horizontal', async () => {
+  const box = async (matrix) => {
+    const window = await openPage();
+    window.b64 = pdfWithText('Rotated', matrix);
+    await run(window, 'pdfOpen(b64, null)');
+    const { matches } = await run(window, 'pdfSearch("Rotated", false, false, 0, 1)');
+    assert.equal(matches.length, 1);
+    const [l, t, r, b] = matches[0].rects;
+    for (const v of [l, t, r, b]) assert.ok(v >= 0 && v <= 1, `inside the page: ${v}`);
+    return { l, t, r, b, w: (r - l) * 200, h: (b - t) * 400 }; // in points
+  };
+  const flat = await box('1 0 0 1 40 200');
+  assert.ok(flat.w > 2 * flat.h, `horizontal is wide: ${flat.w} x ${flat.h}`);
+  // 90 degrees: the word runs up the page from (100, 100).
+  const up = await box('0 1 -1 0 100 100');
+  assert.ok(up.h > 2 * up.w, `vertical is tall: ${up.w} x ${up.h}`);
+  assert.ok(Math.abs(up.b * 400 - 300) < 3, `starts at the baseline origin (y 100 from the bottom): ${up.b * 400}`);
+  // Glyphs rise leftwards from the baseline at x 100 (20 pt font), descent a little right.
+  assert.ok(Math.abs(up.l * 200 - 80) < 1 && Math.abs(up.r * 200 - 105) < 1, `x ${up.l * 200}..${up.r * 200}`);
 });
 
 test('pdf.js search returns matches with rectangles inside the page', async () => {
