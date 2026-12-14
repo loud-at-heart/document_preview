@@ -29,9 +29,15 @@
     .sheet table.fixed { table-layout: fixed; }
     /* Full cell text on one line (the sheet scrolls sideways), or wrapped at 320px
        with body.wrap-cells (DocumentPreview.wrapSheetText). */
-    .sheet td { border: 1px solid #E7E7EA; padding: 3px 6px; white-space: pre; min-width: 24px; vertical-align: top; }
+    /* Gridlines are inset shadows, not borders: in a collapsed table a cell's border
+       can lose to its neighbour's, and a sheet's own borders (below) must always win. */
+    .sheet table { border-left: 1px solid #E7E7EA; border-top: 1px solid #E7E7EA; }
+    .sheet td { box-shadow: inset -1px -1px #E7E7EA; padding: 3px 6px; white-space: pre; min-width: 24px; vertical-align: top; }
     .wrap-cells .sheet td { white-space: pre-wrap; max-width: 320px; overflow-wrap: anywhere; }
     .sheet tr.head td { font-weight: 600; background: #FAFAFB; }
+    /* .xlsx/.xlsm cells carry their own styles (td.x0, td.x1... from xl/styles.xml,
+       added by sheetStyles): numbers right-aligned as in Excel unless styled otherwise. */
+    .sheet td.num { text-align: right; }
     /* Search highlights; colours from Flutter's DocumentPreviewTheme. */
     mark.dp-hit { background: var(--dp-highlight, rgba(255, 214, 0, 0.4)); color: inherit; padding: 0; }
     mark.dp-hit.dp-current { background: var(--dp-current, rgba(255, 143, 0, 0.6)); }
@@ -212,8 +218,9 @@
     }
   }
 
-  // Spreadsheets and CSV/TSV via SheetJS (loaded on demand, ~1 MB). Values and merges
-  // only: SheetJS Community Edition doesn't read cell styles. Every row and column is
+  // Spreadsheets and CSV/TSV via SheetJS (loaded on demand, ~1 MB). Values, merges and
+  // number formats from SheetJS; cell styles of .xlsx/.xlsm read here (sheetStyles), as
+  // SheetJS Community Edition doesn't read them. Every row and column is
   // shown. The first CHUNK_ROWS rows of each sheet are parsed and drawn first; the full
   // parse runs once they're on screen. Rows are then added a chunk at a time as a
   // sheet's end nears the viewport, each chunk its own table pinned to shared column
@@ -253,7 +260,13 @@
     sheet['!ref'] = ref;
     holder.querySelectorAll('a').forEach((a) => a.removeAttribute('href'));
     const table = holder.querySelector('table') ?? document.createElement('table');
-    if (from === range.s.r) table.rows[0]?.classList.add('head');
+    if (state.xfs) styleCells(state, table);
+    else if (from === range.s.r) table.rows[0]?.classList.add('head'); // styled sheets have their own
+    const heights = sheet['!rows'];
+    for (let i = 0; heights && i < table.rows.length; i++) {
+      const pt = heights[from + i]?.hpt;
+      if (pt && !heights[from + i].hidden) table.rows[i].style.height = pt * 4 / 3 + 'px';
+    }
     if (state.widths?.length) pinColumns(table, state.widths);
     table.chunk = { state, from, to };
     markCells(table);
@@ -281,8 +294,10 @@
     const natural = measureColumns(table, state.range.e.c - state.range.s.c + 1);
     if (natural.length) {
       const old = state.widths ?? [];
-      const grew = natural.some((w, i) => !(w <= old[i]));
-      state.widths = natural.map((w, i) => Math.max(w, old[i] ?? 0));
+      // A width set in the sheet wins; longer text spills over, as in Excel (styleCells).
+      const widths = natural.map((w, i) => state.colWidths?.[state.range.s.c + i] || Math.max(w, old[i] ?? 0));
+      const grew = widths.some((w, i) => !(w <= old[i]));
+      state.widths = widths;
       if (grew) state.card.querySelectorAll('table').forEach((t) => pinColumns(t, state.widths));
       else pinColumns(table, state.widths);
     } else if (state.widths) {
@@ -357,18 +372,140 @@
     setTimeout(run, 500);
   }
 
+  // ---- Cell styles of .xlsx/.xlsm, read from the zip SheetJS has already opened. ----
+  // Each cell style (cellXfs entry of xl/styles.xml) becomes a CSS class, td.x<index>;
+  // each sheet's XML gives its cells' style indexes (cellXfIndexes). Number formats are
+  // SheetJS's (cell.w). Sheets stay on white in dark mode, so file colours read as in Excel.
+  // ponytail: no conditional formatting, pattern fills other than solid, gradients,
+  // font names, indents, rotation, or row/column default styles.
+  const xmlDoc = (file) => new DOMParser().parseFromString(new TextDecoder().decode(file.content), 'application/xml');
+
+  // Excel's legacy palette, for colours given as indexed="n" (0-7 repeat as 8-15).
+  const INDEXED = ('000000 FFFFFF FF0000 00FF00 0000FF FFFF00 FF00FF 00FFFF '.repeat(2) +
+    '800000 008000 000080 808000 800080 008080 C0C0C0 808080 9999FF 993366 FFFFCC CCFFFF 660066 ' +
+    'FF8080 0066CC CCCCFF 000080 FF00FF FFFF00 00FFFF 800080 800000 008080 0000FF 00CCFF CCFFFF ' +
+    'CCFFCC FFFF99 99CCFF FF99CC CC99FF FFCC99 3366FF 33CCCC 99CC00 FFCC00 FF9900 FF6600 666699 ' +
+    '969696 003366 339966 003300 333300 993300 993366 333399 333333').split(' ');
+
+  const BORDERS = { thin: '1px solid', medium: '2px solid', thick: '3px solid', double: '3px double',
+    hair: '1px dotted', dotted: '1px dotted', dashed: '1px dashed', dashDot: '1px dashed',
+    dashDotDot: '1px dashed', mediumDashed: '2px dashed', mediumDashDot: '2px dashed',
+    mediumDashDotDot: '2px dashed', slantDashDot: '2px dashed' };
+
+  // CSS colour of a <color>/<fgColor> element: rgb (ARGB), theme or indexed, with tint.
+  // ponytail: tint blends towards white/black in RGB, Excel shifts HSL lightness; close.
+  function cssColor(el, theme) {
+    if (!el) return null;
+    const hex = el.getAttribute('rgb')?.slice(-6) ?? theme[el.getAttribute('theme')]?.rgb ??
+      INDEXED[el.getAttribute('indexed')];
+    if (!hex) return null; // auto, or a system colour
+    const tint = +el.getAttribute('tint') || 0;
+    return '#' + hex.match(/../g).map((h) => {
+      const v = parseInt(h, 16);
+      return Math.round(tint < 0 ? v * (1 + tint) : v + (255 - v) * tint).toString(16).padStart(2, '0');
+    }).join('');
+  }
+
+  // Adds a style sheet with one rule per cell style of the workbook; returns how many.
+  function sheetStyles(book) {
+    const styles = xmlDoc(book.files['xl/styles.xml']);
+    const theme = book.Themes?.themeElements?.clrScheme ?? [];
+    const list = (tag) => Array.from(styles.getElementsByTagName(tag)[0]?.children ?? []);
+    const child = (el, tag) => el?.getElementsByTagName(tag)[0];
+    const on = (el) => el && !/^(0|false)$/.test(el.getAttribute('val'));
+    const fonts = list('fonts'), fills = list('fills'), borders = list('borders');
+    const baseSize = +child(fonts[0], 'sz')?.getAttribute('val') || 11;
+    const rules = list('cellXfs').map((xf, i) => {
+      const css = [];
+      const font = fonts[xf.getAttribute('fontId') ?? 0];
+      if (font) {
+        // Relative to the workbook's default font, which shows at the page's size.
+        const size = +child(font, 'sz')?.getAttribute('val');
+        if (size && size !== baseSize) css.push(`font-size: ${(size / baseSize).toFixed(3)}em`);
+        if (on(child(font, 'b'))) css.push('font-weight: bold');
+        if (on(child(font, 'i'))) css.push('font-style: italic');
+        const lines = [on(child(font, 'u')) && 'underline', on(child(font, 'strike')) && 'line-through'];
+        if (lines.some(Boolean)) css.push(`text-decoration: ${lines.filter(Boolean).join(' ')}`);
+        const color = cssColor(child(font, 'color'), theme);
+        if (color) css.push(`color: ${color}`);
+      }
+      const fill = child(fills[xf.getAttribute('fillId')], 'patternFill');
+      const background = fill?.getAttribute('patternType') === 'solid' && cssColor(child(fill, 'fgColor'), theme);
+      if (background) css.push(`background: ${background}`, 'box-shadow: none'); // fills hide gridlines
+      const border = borders[xf.getAttribute('borderId')];
+      for (const side of ['left', 'right', 'top', 'bottom']) {
+        const edge = child(border, side);
+        const line = BORDERS[edge?.getAttribute('style')];
+        if (line) css.push(`border-${side}: ${line} ${cssColor(child(edge, 'color'), theme) ?? '#000'}`);
+      }
+      const align = child(xf, 'alignment');
+      const horizontal = align?.getAttribute('horizontal');
+      const vertical = align?.getAttribute('vertical');
+      if (/^(left|center|right|justify)$/.test(horizontal)) css.push(`text-align: ${horizontal}`);
+      else if (horizontal === 'centerContinuous') css.push('text-align: center');
+      css.push(`vertical-align: ${{ center: 'middle', top: 'top' }[vertical] ?? 'bottom'}`); // Excel's default: bottom
+      if (/^(1|true)$/.test(align?.getAttribute('wrapText'))) css.push('white-space: pre-wrap', 'overflow-wrap: anywhere');
+      return `.sheet td.x${i} { ${css.join('; ')} }`;
+    });
+    const style = document.createElement('style');
+    style.textContent = rules.join('\n');
+    document.head.appendChild(style);
+    return rules.length;
+  }
+
+  // Style index of each cell in a sheet's XML, as [row][column], up to row last.
+  // A regex rather than a DOM: sheets can be tens of MB.
+  function cellXfIndexes(file, last) {
+    const xfs = [];
+    const xml = new TextDecoder().decode(file.content);
+    // <c ...> with r="B12" and s="3" in any order; cells without s keep style 0.
+    for (const m of xml.matchAll(/<c\b(?=[^>]*?\sr="([A-Z]+)(\d+)")(?=[^>]*?\ss="(\d+)")/g)) {
+      const r = m[2] - 1;
+      if (r > last) break; // rows are in order
+      (xfs[r] ??= [])[XLSX.utils.decode_col(m[1])] = +m[3];
+    }
+    return xfs;
+  }
+
+  // Sets the style classes of a chunk table's cells.
+  function styleCells(state, table) {
+    const data = state.sheet['!data'] || [];
+    for (const td of table.querySelectorAll('td')) {
+      const { r, c } = XLSX.utils.decode_cell(td.id.slice(4));
+      const cell = data[r]?.[c];
+      td.className = 'x' + (state.xfs[r]?.[c] ?? 0);
+      if (cell?.t === 'n' || cell?.t === 'd') td.classList.add('num');
+      // Negative numbers in red when the format says [Red] for them.
+      if (cell?.v < 0 && /\[red\]/i.test(cell.z?.split(';')[1])) td.style.color = '#F00';
+      // Text spills over empty neighbours (a column can be narrower than its text) and
+      // is cut at one with text, as in Excel.
+      if (td.nextElementSibling?.textContent) td.style.overflow = 'hidden';
+    }
+  }
+
   async function renderSheet(base64, width) {
     fitWidth = width;
     try {
       if (!window.XLSX) await loadScript('xlsx.full.min.js');
       const bytes = decodeBase64(base64);
-      const options = { type: 'array', cellDates: true, dense: true };
-      const book = XLSX.read(bytes, { ...options, sheetRows: CHUNK_ROWS });
+      // cellStyles: column widths and row heights.
+      const options = { type: 'array', cellDates: true, dense: true, cellStyles: true };
+      const book = XLSX.read(bytes, { ...options, sheetRows: CHUNK_ROWS, bookFiles: true });
+      // .xlsx/.xlsm with styles beyond the default: the zip's files (.xls, CSV and
+      // unstyled workbooks keep the plain look, first row bold).
+      const files = book.files?.['xl/styles.xml'] && sheetStyles(book) > 1 ? book.files : null;
+      const sheetFiles = {}; // relationship id -> sheet XML
+      if (files) {
+        for (const rel of xmlDoc(files['xl/_rels/workbook.xml.rels']).getElementsByTagName('Relationship')) {
+          const target = rel.getAttribute('Target');
+          sheetFiles[rel.getAttribute('Id')] = files[target.startsWith('/') ? target.slice(1) : 'xl/' + target];
+        }
+      }
       const container = document.getElementById('container');
       const truncated = [];
       let markFullyParsed;
       sheetsReady = new Promise((resolve) => (markFullyParsed = resolve));
-      for (const name of book.SheetNames) {
+      book.SheetNames.forEach((name, i) => {
         const sheet = book.Sheets[name];
         const card = document.createElement('div');
         card.className = 'sheet';
@@ -380,7 +517,7 @@
         const end = card.appendChild(document.createElement('div'));
         end.style.height = '1px';
         container.appendChild(card);
-        if (!sheet['!ref']) continue; // empty sheet
+        if (!sheet['!ref']) return; // empty sheet
         const range = XLSX.utils.decode_range(sheet['!ref']);
         // Column span of the whole sheet when the file records it (XLSX does, CSV doesn't).
         const full = sheet['!fullref'] && XLSX.utils.decode_range(sheet['!fullref']);
@@ -389,18 +526,26 @@
           range.e.c = Math.max(range.e.c, full.e.c);
         }
         const state = { sheet, range, card, end, next: range.s.r };
+        const xml = files && sheetFiles[book.Workbook?.Sheets?.[i]?.id];
+        if (xml) {
+          state.xfs = cellXfIndexes(xml, CHUNK_ROWS - 1);
+          // wpx: SheetJS's pixels for a 6px digit, about the page's 12px text (Excel's
+          // 11pt is ~15px with a 7px digit), so columns keep their proportions.
+          state.colWidths = (sheet['!cols'] ?? []).map((col) => col && !col.hidden && col.wpx);
+        }
         sheetStates.push(state);
         appendRows(state);
         end.rows = state;
         // sheetRows counts from row 1, so a full chunk means there may be more.
-        if (range.e.r >= CHUNK_ROWS - 1) truncated.push([name, state]);
-      }
+        if (range.e.r >= CHUNK_ROWS - 1) truncated.push([name, state, xml]);
+      });
       if (truncated.length) {
         // After the first rows have painted: parse everything, then load rows on scroll.
         afterPaint(() => {
           const book = XLSX.read(bytes, options);
-          for (const [name, state] of truncated) {
+          for (const [name, state, xml] of truncated) {
             state.sheet = book.Sheets[name];
+            if (xml) state.xfs = cellXfIndexes(xml, Infinity); // the rest of the rows' styles
             const whole = XLSX.utils.decode_range(state.sheet['!ref']);
             const { range } = state;
             if (whole.s.c < range.s.c || whole.e.c > range.e.c) {

@@ -244,6 +244,141 @@ test('a merged cell crossing a chunk boundary is drawn whole', async () => {
   assert.equal(middle.querySelector('[id="sjs-B391"]').rowSpan, 21);
 });
 
+// ---- Spreadsheet styles (.xlsx): SheetJS CE writes no styles, so the fixture's
+// styles.xml and sheet XML are written here, into a zip SheetJS made. ----
+const STYLES = `<?xml version="1.0" encoding="UTF-8"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0;[Red]\\(#,##0\\)"/></numFmts>
+<fonts count="3"><font><sz val="11"/><name val="Calibri"/></font>
+<font><b/><i/><u/><sz val="22"/><color rgb="FFFF0000"/></font>
+<font><b val="0"/><sz val="11"/><color theme="4" tint="0.5"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFFFFF00"/></patternFill></fill></fills>
+<borders count="2"><border><left/><right/><top/><bottom/></border>
+<border><left style="thin"><color rgb="FF0000FF"/></left><right/><top style="dashed"/><bottom style="medium"><color indexed="10"/></bottom></border></borders>
+<cellXfs count="8"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/>
+<xf numFmtId="0" fontId="1" fillId="0" borderId="0"/>
+<xf numFmtId="0" fontId="2" fillId="2" borderId="1"/>
+<xf numFmtId="0" fontId="0" fillId="0" borderId="0"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>
+<xf numFmtId="4" fontId="0" fillId="0" borderId="0"/>
+<xf numFmtId="10" fontId="0" fillId="0" borderId="0"/>
+<xf numFmtId="14" fontId="0" fillId="0" borderId="0"/>
+<xf numFmtId="164" fontId="0" fillId="0" borderId="0"/></cellXfs></styleSheet>`;
+
+/** An .xlsx with one sheet, S: rows of [value, style index] cells, plus <cols> and ht. */
+function styledWorkbookBase64(rows, { cols = '', heights = {} } = {}) {
+  const book = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([[1]]), 'S');
+  const zip = XLSX.CFB.read(XLSX.write(book, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' });
+  const cell = (r, c, [value, s]) => {
+    const ref = XLSX.utils.encode_cell({ r, c });
+    const style = s ? ` s="${s}"` : '';
+    if (value === null) return `<c r="${ref}"${style}/>`;
+    if (typeof value === 'number') return `<c r="${ref}"${style}><v>${value}</v></c>`;
+    return `<c r="${ref}"${style} t="inlineStr"><is><t>${value}</t></is></c>`;
+  };
+  const data = rows.map((row, r) => {
+    const ht = heights[r] ? ` ht="${heights[r]}" customHeight="1"` : '';
+    return `<row r="${r + 1}"${ht}>${row.map((v, c) => cell(r, c, v)).join('')}</row>`;
+  }).join('');
+  const ref = XLSX.utils.encode_range({ s: { r: 0, c: 0 }, e: { r: rows.length - 1, c: Math.max(...rows.map((r) => r.length)) - 1 } });
+  XLSX.CFB.find(zip, '/xl/worksheets/sheet1.xml').content = Buffer.from(
+    '<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
+    `<dimension ref="${ref}"/>${cols && `<cols>${cols}</cols>`}<sheetData>${data}</sheetData></worksheet>`);
+  XLSX.CFB.find(zip, '/xl/styles.xml').content = Buffer.from(STYLES);
+  return Buffer.from(XLSX.CFB.write(zip, { fileType: 'zip', type: 'buffer' })).toString('base64');
+}
+
+/** The declarations of the page's rule for selector. */
+function cssRule(window, selector) {
+  for (const sheet of window.document.styleSheets) {
+    for (const rule of sheet.cssRules) if (rule.selectorText === selector) return rule.style;
+  }
+  assert.fail(`no rule ${selector}`);
+}
+
+test('xlsx cell styles: fonts, fills, borders, alignment, number formats, sizes', async () => {
+  const window = await openPage();
+  window.b64 = styledWorkbookBase64([
+    [['Title', 1], ['Boxed', 2], [null, 2]],
+    [[1234.5, 4], [0.256, 5], [46363, 6], [-1500, 7], [2500, 7]],
+    [['a long text that wraps', 3], [42, 0], ['plain', 0]],
+  ], { cols: '<col min="1" max="1" width="30" customWidth="1"/>', heights: { 0: 30 } });
+  assert.equal(await run(window, 'renderSheet(b64, 400)'), true);
+  const td = (ref) => window.document.querySelector(`[id="sjs-${ref}"]`);
+
+  // Font: bold, italic, underline, 22pt on an 11pt workbook, red.
+  assert.equal(td('A1').className, 'x1');
+  const title = cssRule(window, '.sheet td.x1');
+  assert.equal(title.fontWeight, 'bold');
+  assert.equal(title.fontStyle, 'italic');
+  assert.equal(title.textDecoration, 'underline');
+  assert.equal(title.fontSize, '2em');
+  assert.equal(title.color, 'rgb(255, 0, 0)');
+  assert.equal(title.verticalAlign, 'bottom', "Excel's default");
+  assert.ok(!window.document.querySelector('tr.head'), 'no plain-sheet header look');
+
+  // Fill (on an empty cell too), theme colour with tint, borders by side.
+  assert.equal(td('C1').className, 'x2');
+  const boxed = cssRule(window, '.sheet td.x2');
+  assert.equal(boxed.background, 'rgb(255, 255, 0)');
+  assert.equal(boxed.boxShadow, 'none', 'fills hide gridlines');
+  assert.equal(boxed.color, 'rgb(167, 192, 222)', 'accent 1 (4F81BD) tinted 50% towards white');
+  assert.notEqual(boxed.fontWeight, 'bold', '<b val="0"/>');
+  assert.equal(boxed.borderLeft, '1px solid rgb(0, 0, 255)');
+  assert.equal(boxed.borderTop, '1px dashed rgb(0, 0, 0)');
+  assert.equal(boxed.borderBottom, '2px solid rgb(255, 0, 0)', 'indexed colour 10');
+  assert.equal(boxed.borderRight, '');
+
+  // Alignment and wrap.
+  const wrapped = cssRule(window, '.sheet td.x3');
+  assert.equal(wrapped.textAlign, 'center');
+  assert.equal(wrapped.verticalAlign, 'middle');
+  assert.equal(wrapped.whiteSpace, 'pre-wrap');
+
+  // Number formats as Excel shows them; numbers right-aligned, red negatives.
+  assert.deepEqual(['A2', 'B2', 'C2', 'D2', 'E2'].map((r) => td(r).textContent),
+    ['1,234.50', '25.60%', '12/7/26', '(1,500)', '2,500']);
+  assert.ok(td('B3').classList.contains('num'));
+  assert.ok(!td('C3').classList.contains('num'));
+  assert.equal(td('D2').style.color, 'rgb(255, 0, 0)');
+  assert.equal(td('E2').style.color, '');
+
+  // Column width and row height from the sheet; text cut only where the next cell has text.
+  assert.equal(window.document.querySelector('.sheet col').width, '180'); // 30 digits of 6px
+  assert.equal(td('A1').closest('tr').style.height, '40px'); // 30pt
+  assert.equal(td('A1').style.overflow, 'hidden');
+  assert.equal(td('C3').style.overflow, '');
+
+  // Search sees the displayed text.
+  assert.equal(await run(window, 'searchDocument("1,234.50", false, false)'), 1);
+  assert.equal(await run(window, 'searchDocument("25.60%", false, false)'), 1);
+});
+
+test('xlsx styles reach rows drawn after the full parse and by a search', async () => {
+  const rows = Array.from({ length: 450 }, (_, r) => [[r === 449 ? 'last' : `row ${r}`, r % 2 ? 2 : 1]]);
+  const window = await openPage();
+  window.b64 = styledWorkbookBase64(rows);
+  await run(window, 'renderSheet(b64, 400)');
+  const td = (ref) => window.document.querySelector(`[id="sjs-${ref}"]`);
+  assert.equal(td('A200').className, 'x2');
+  await run(window, 'sheetsReady');
+  run(window, 'moreRows.callback([{ target: sheetStates[0].end, isIntersecting: true }])');
+  assert.equal(td('A201').className, 'x1');
+  assert.equal(td('A400').className, 'x2');
+  assert.equal(await run(window, 'searchDocument("last", false, false)'), 1);
+  await run(window, 'showMatch(0)');
+  assert.equal(window.document.querySelector('mark.dp-current').closest('td').className, 'x2'); // row 449
+});
+
+test('a workbook with only the default style keeps the plain look', async () => {
+  const window = await openPage();
+  window.b64 = workbookBase64({ S: [['Name'], [1]] });
+  await run(window, 'renderSheet(b64, 400)');
+  assert.ok(window.document.querySelector('tr.head'));
+  assert.equal(window.document.querySelector('[id="sjs-A2"]').className, '');
+});
+
 // ---- pdf.js: passwords and text search (rendering needs a canvas: device tests). ----
 const pdfBase64 = (name) => readFileSync(join(root, 'example', 'assets', name)).toString('base64');
 

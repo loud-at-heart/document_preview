@@ -12,6 +12,10 @@
   told when the page changes; `DocumentPreview.onPageChanged`. Pages are PDF and DOCX
   pages, slides and sheets; an RTF is one page. The example app's full-screen preview
   has a page jump and zoom buttons.
+* Spreadsheets (`.xlsx`/`.xlsm`) show cell styles: fills, font colour, bold, italic,
+  underline and size, borders, horizontal and vertical alignment, wrapped text, column
+  widths and row heights, numbers right-aligned and negatives in red where the format
+  says so. Read from the workbook's styles, as SheetJS Community Edition doesn't.
 
 ## 0.3.0
 
