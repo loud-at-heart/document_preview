@@ -71,7 +71,9 @@ void main() {
       if (legacy && !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
         return;
       }
-      if (legacy) expect(find.textContaining('Text-only preview'), findsOneWidget);
+      if (legacy) {
+        expect(find.textContaining('Text-only preview'), findsOneWidget);
+      }
       await _waitFor(tester, () => controller.canSearch);
       await tester.runAsync(() => controller.search(query));
       await _waitFor(tester, () => !controller.isSearching);
@@ -81,35 +83,36 @@ void main() {
     });
   }
 
-  testWidgets('protected PDF from bytes: wrong password, right one, then search', (
-    tester,
-  ) async {
-    final controller = DocumentPreviewController();
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: DocumentPreview(
-            bytes: _bytes('sample_protected.pdf'),
-            fileName: 'sample_protected.pdf',
-            password: 'nope', // wrong: the prompt says so
-            controller: controller,
+  testWidgets(
+    'protected PDF from bytes: wrong password, right one, then search',
+    (tester) async {
+      final controller = DocumentPreviewController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DocumentPreview(
+              bytes: _bytes('sample_protected.pdf'),
+              fileName: 'sample_protected.pdf',
+              password: 'nope', // wrong: the prompt says so
+              controller: controller,
+            ),
           ),
         ),
-      ),
-    );
-    await _waitFor(
-      tester,
-      () => find.text('Incorrect password. Try again.').evaluate().isNotEmpty,
-    );
-    await tester.enterText(find.byType(TextField), 'secret');
-    await tester.testTextInput.receiveAction(TextInputAction.go);
-    await _waitFor(tester, () => controller.canSearch);
-    await tester.runAsync(() => controller.search('Engineer'));
-    await _waitFor(tester, () => !controller.isSearching);
-    expect(controller.matchCount, greaterThan(0));
-    await tester.pumpWidget(const SizedBox());
-    controller.dispose();
-  });
+      );
+      await _waitFor(
+        tester,
+        () => find.text('Incorrect password. Try again.').evaluate().isNotEmpty,
+      );
+      await tester.enterText(find.byType(TextField), 'secret');
+      await tester.testTextInput.receiveAction(TextInputAction.go);
+      await _waitFor(tester, () => controller.canSearch);
+      await tester.runAsync(() => controller.search('Engineer'));
+      await _waitFor(tester, () => !controller.isSearching);
+      expect(controller.matchCount, greaterThan(0));
+      await tester.pumpWidget(const SizedBox());
+      controller.dispose();
+    },
+  );
 
   testWidgets('PDF thumbnail from bytes', (tester) async {
     await tester.pumpWidget(

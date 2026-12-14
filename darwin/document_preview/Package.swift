@@ -6,7 +6,8 @@ import PackageDescription
 let package = Package(
     name: "document_preview",
     platforms: [
-        .iOS("15.0")
+        .iOS("15.0"),
+        .macOS("10.15")
     ],
     products: [
         .library(name: "document-preview", targets: ["document_preview"])

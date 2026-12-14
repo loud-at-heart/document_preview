@@ -1,9 +1,15 @@
+#if os(iOS)
 import Flutter
+import UIKit
+#else
+import AppKit
+import FlutterMacOS
+#endif
 import PDFKit
 import QuickLookThumbnailing
-import UIKit
 
-/// PDFs through PDFKit, so the package needs no PDF engine of its own. Android twin:
+/// PDFs through PDFKit, so the package needs no PDF engine of its own; one source for
+/// iOS and macOS (sharedDarwinSource). Android twin:
 /// DocumentPreviewPlugin.kt, same methods and results:
 ///
 /// - `capabilities()` -> `{password: true, search: true}`.
@@ -29,7 +35,12 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
     private static let sessionLimit = 4
 
     public static func register(with registrar: FlutterPluginRegistrar) {
-        let channel = FlutterMethodChannel(name: "document_preview", binaryMessenger: registrar.messenger())
+        #if os(iOS)
+        let messenger = registrar.messenger()
+        #else
+        let messenger = registrar.messenger
+        #endif
+        let channel = FlutterMethodChannel(name: "document_preview", binaryMessenger: messenger)
         registrar.addMethodCallDelegate(DocumentPreviewPlugin(), channel: channel)
     }
 
@@ -53,8 +64,8 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         let password = args["password"] as? String
         let firstPage = max(args["firstPage"] as? Int ?? 0, 0)
         let maxPages = max(args["maxPages"] as? Int ?? Self.defaultPages, 1)
-        // thumbnail(of:) takes points; UIScreen must be read on the main thread.
-        let width = CGFloat(args["width"] as? Int ?? 720) / UIScreen.main.scale
+        // thumbnail(of:) takes points; the screen must be read on the main thread.
+        let width = CGFloat(args["width"] as? Int ?? 720) / Self.screenScale
         let query = args["query"] as? String ?? ""
         let caseSensitive = args["caseSensitive"] as? Bool ?? false
         let wholeWord = args["wholeWord"] as? Bool ?? false
@@ -126,13 +137,17 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         guard let args = arguments as? [String: Any], let path = args["path"] as? String else {
             return result(FlutterError(code: "INVALID_ARGS", message: "path is required", details: nil))
         }
-        let scale = UIScreen.main.scale
+        let scale = Self.screenScale
         let size = CGSize(width: CGFloat(args["width"] as? Int ?? 198) / scale,
                           height: CGFloat(args["height"] as? Int ?? 270) / scale)
         let request = QLThumbnailGenerator.Request(fileAt: URL(fileURLWithPath: path), size: size,
                                                    scale: scale, representationTypes: .thumbnail)
         QLThumbnailGenerator.shared.generateBestRepresentation(for: request) { thumbnail, error in
+            #if os(iOS)
             let jpeg = thumbnail?.uiImage.jpegData(compressionQuality: 0.85)
+            #else
+            let jpeg = thumbnail.flatMap { Self.jpeg($0.nsImage, quality: 0.85) }
+            #endif
             if jpeg == nil { NSLog("[DocumentPreview] Thumbnail failed: \(error?.localizedDescription ?? "no image")") }
             DispatchQueue.main.async { result(jpeg.map { FlutterStandardTypedData(bytes: $0) }) }
         }
@@ -147,7 +162,11 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
             guard bounds.width > 0 else { return nil }
             let size = CGSize(width: width, height: width * bounds.height / bounds.width)
             let image = page.thumbnail(of: size, for: .mediaBox)
+            #if os(iOS)
             guard let jpeg = image.jpegData(compressionQuality: 0.9) else { return nil }
+            #else
+            guard let jpeg = Self.jpeg(image, quality: 0.9) else { return nil }
+            #endif
             aspectRatios.append(Double(bounds.height / bounds.width))
             return FlutterStandardTypedData(bytes: jpeg)
         }
@@ -176,6 +195,17 @@ public class DocumentPreviewPlugin: NSObject, FlutterPlugin {
         }
         return ["pageCount": document.pageCount, "matches": matches]
     }
+
+    #if os(iOS)
+    private static var screenScale: CGFloat { UIScreen.main.scale }
+    #else
+    private static var screenScale: CGFloat { NSScreen.main?.backingScaleFactor ?? 2 }
+
+    private static func jpeg(_ image: NSImage, quality: Double) -> Data? {
+        guard let cgImage = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        return NSBitmapImageRep(cgImage: cgImage).representation(using: .jpeg, properties: [.compressionFactor: quality])
+    }
+    #endif
 
     private static let wordCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_"))
 

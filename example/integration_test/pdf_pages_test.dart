@@ -34,7 +34,10 @@ Future<File> _pdf(String name, List<(int, int)> sizes) async {
   pdf.write(
     'trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n$xref\n%%EOF',
   );
-  final file = File('${(await getTemporaryDirectory()).path}/$name');
+  // create: macOS's temp folder may not exist yet.
+  final file = await File(
+    '${(await getTemporaryDirectory()).path}/$name',
+  ).create(recursive: true);
   return file.writeAsBytes(latin1.encode(pdf.toString()));
 }
 
