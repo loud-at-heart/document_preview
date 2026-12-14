@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 
+import 'pdf_source.dart';
 import 'text.dart';
 
 /// Bundled page that renders DOCX/RTF with docx-preview / rtf.js.
@@ -23,51 +24,67 @@ String? webRenderer(DocumentType? type) => switch (type) {
   _ => null,
 };
 
-/// Renders PDF pages to JPEG bytes natively, with no PDF package:
-/// Android PdfRenderer, iOS PDFKit (see the plugin's native sources).
+/// Renders PDF pages to JPEG bytes and searches PDF text with the OS renderer
+/// (Android PdfRenderer, iOS PDFKit), falling back to the bundled pdf.js where the OS
+/// can't (password-protected PDFs and text search before Android 15).
 abstract final class DocumentRenderer {
   static const _channel = MethodChannel('document_preview');
 
-  /// Null when [file] isn't a PDF or can't be rendered (corrupt, password protected...).
+  /// Draws and searches every PDF with the bundled pdf.js, as on Android before 15.
+  /// For tests and debugging only.
+  static bool debugForcePdfJs = false;
+
   /// Renders up to [maxPages] pages from the 0-based [firstPage], [width] pixels wide.
   /// [aspectRatios] are height / width of the returned pages; [pageCount] is the
   /// whole document's. Every page is held as a JPEG, so page through long documents
   /// in batches rather than asking for all of them at once.
-  static Future<({List<Uint8List> pages, List<double> aspectRatios, int pageCount})?> renderPdf(
+  ///
+  /// Null when [file] isn't a PDF or can't be rendered. A protected PDF throws
+  /// [DocumentPasswordException] until the right [password] is given.
+  static Future<PdfPages?> renderPdf(
     File file, {
     required int width,
     int firstPage = 0,
     int maxPages = 10,
+    String? password,
   }) async {
-    if (!await _isPdf(file)) {
-      logPreview('Render skipped, not a PDF: ${file.path}');
-      return null;
-    }
+    final opened = await PdfSource.open(
+      file,
+      password: password,
+      width: width,
+      firstPage: firstPage,
+      maxPages: maxPages,
+    );
+    if (opened == null) return null;
+    await opened.$1.dispose();
+    return opened.$2;
+  }
+
+  /// Finds [query] in the PDF's text: same rules as [DocumentPreviewController.search].
+  /// Searches [maxPages] pages from the 0-based [firstPage] (all by default), so long
+  /// documents can be searched in batches. Null when [file] isn't a PDF or can't be
+  /// searched; a protected PDF throws [DocumentPasswordException].
+  static Future<PdfSearchResult?> searchPdf(
+    File file,
+    String query, {
+    String? password,
+    bool caseSensitive = false,
+    bool wholeWord = false,
+    int firstPage = 0,
+    int maxPages = 1 << 20,
+  }) async {
+    if (!await isPdfFile(file)) return null;
+    final source = PdfSource.forSearch(file, password: password);
     try {
-      final result = await _channel.invokeMapMethod<String, dynamic>('renderPdf', {
-        'path': file.path,
-        'width': width,
-        'firstPage': firstPage,
-        'maxPages': maxPages,
-      });
-      final pages = (result?['pages'] as List?)?.cast<Uint8List>() ?? const <Uint8List>[];
-      if (pages.isEmpty) {
-        logPreview('Render returned no pages for ${file.path}');
-        return null;
-      }
-      final ratios = (result?['aspectRatios'] as List?)?.cast<num>() ?? const <num>[];
-      return (
-        pages: pages,
-        aspectRatios: [for (final r in ratios) r.toDouble()],
-        pageCount: result?['pageCount'] as int? ?? firstPage + pages.length,
+      return await source.search(
+        query,
+        caseSensitive: caseSensitive,
+        wholeWord: wholeWord,
+        first: firstPage,
+        count: maxPages,
       );
-    } on PlatformException catch (e) {
-      logPreview('Render failed: $e');
-      return null;
-    } on MissingPluginException {
-      // Native side not registered: needs a full native rebuild, not a hot restart.
-      logPreview('Render failed: document_preview channel not registered');
-      return null;
+    } finally {
+      await source.dispose();
     }
   }
 
@@ -145,15 +162,15 @@ abstract final class DocumentRenderer {
       await webView.dispose();
     }
   }
+}
 
-  /// Sniffs the `%PDF-` header: files don't always keep a `.pdf` extension,
-  /// and a failed download can leave an HTML error page behind.
-  static Future<bool> _isPdf(File file) async {
-    try {
-      final header = await file.openRead(0, 5).expand((bytes) => bytes).toList();
-      return String.fromCharCodes(header) == '%PDF-';
-    } on FileSystemException {
-      return false;
-    }
+/// Sniffs the `%PDF-` header: files don't always keep a `.pdf` extension, and a
+/// failed download can leave an HTML error page behind.
+Future<bool> isPdfFile(File file) async {
+  try {
+    final header = await file.openRead(0, 5).expand((bytes) => bytes).toList();
+    return String.fromCharCodes(header) == '%PDF-';
+  } on FileSystemException {
+    return false;
   }
 }

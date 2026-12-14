@@ -1,3 +1,28 @@
+## 0.3.0
+
+* Password-protected PDFs: the preview asks for the password (and says when it's wrong).
+  New `DocumentPreview.password`, `passwordBuilder`, `passwordIcon` and prompt texts,
+  `DocumentThumbnail.password`, and `DocumentPasswordException` from
+  `DocumentRenderer.renderPdf`. Uses the OS renderer on iOS and Android 15+, the bundled
+  pdf.js on older Android.
+* Search in every format (not legacy DOC/PPT on iOS): `DocumentPreviewController` with
+  match case and whole word, highlights, match count, next/previous with wrap-around,
+  and a ready-made `DocumentSearchBar`. Long PDFs report matches as batches are searched;
+  spreadsheets search every row. `DocumentRenderer.searchPdf` returns each match's page
+  and rectangles.
+* Theming: `DocumentPreviewTheme`, a `ThemeExtension` whose defaults follow the app's
+  colour scheme in light and dark, for the background, spinner, texts, icons, password
+  field and button, page badge, scrollbar, pages, highlights and thumbnails.
+* `loadingBuilder`, `unavailableBuilder`, `pageIndicatorBuilder` and `unavailableIcon`
+  replace the built-in states. `accentColor` is now optional and overrides the theme.
+* `DocumentType` lists each format's `extensions`, `mimeTypes` and
+  `uniformTypeIdentifiers` for file pickers, also for a list of types
+  (`[DocumentType.pdf, DocumentType.docx].mimeTypes`).
+* `DocumentThumbnail` fits the first page to its width, top first, on white: short
+  documents were cropped to a few enlarged words.
+* Example app: a samples gallery with format filters, and previews either full screen
+  or in a bottom sheet (file header, search, browsing, a first-time pinch-to-zoom hint).
+
 ## 0.2.0
 
 * Whole documents: every PDF page and every spreadsheet row is shown (was 10 pages /

@@ -113,4 +113,23 @@ void main() {
     expect(page(-100), 1); // iOS bounce
     expect(page(5000), 3);
   });
+
+  test('DocumentType picker lists: every format, no duplicates, combinable', () {
+    for (final t in DocumentType.values) {
+      expect(t.extensions, isNotEmpty, reason: '$t');
+      expect(t.mimeTypes, isNotEmpty, reason: '$t');
+      expect(t.uniformTypeIdentifiers, isNotEmpty, reason: '$t');
+    }
+    for (final list in [
+      DocumentType.values.extensions,
+      DocumentType.values.mimeTypes,
+      DocumentType.values.uniformTypeIdentifiers,
+    ]) {
+      expect(list.toSet(), hasLength(list.length));
+    }
+    const types = [DocumentType.pdf, DocumentType.rtf];
+    expect(types.extensions, ['pdf', 'rtf']);
+    expect(types.mimeTypes, contains('text/rtf'));
+    expect(types.uniformTypeIdentifiers, ['com.adobe.pdf', 'public.rtf']);
+  });
 }

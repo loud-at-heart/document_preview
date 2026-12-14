@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "description": "Builds assets/pdfjs.bundle.min.js: npm ci && npm run build",
+  "scripts": {
+    "build": "esbuild entry.mjs --bundle --format=iife --minify --target=es2018 --legal-comments=none --outfile=../../assets/pdfjs.bundle.min.js"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.5.438"
+  }
+}
