@@ -20,6 +20,13 @@ const _channel = MethodChannel('document_preview');
 class FakeNative {
   final calls = <MethodCall>[];
   bool protected = true;
+  int pageCount = 3;
+
+  /// Each page's height / width.
+  List<double> Function() ratios = () => List.filled(3, 1.4);
+
+  /// When set, renders after the first batch wait for it.
+  Completer<void>? laterBatches;
 
   Future<Object?> handle(MethodCall call) async {
     calls.add(call);
@@ -37,12 +44,18 @@ class FakeNative {
       case 'renderPdf':
         checkPassword();
         final first = args['firstPage'] as int;
-        final count = (3 - first).clamp(0, args['maxPages'] as int);
+        if (first > 0) await laterBatches?.future;
+        final count = (pageCount - first).clamp(0, args['maxPages'] as int);
         return {
-          'pageCount': 3,
+          'pageCount': pageCount,
           'pages': [for (var i = 0; i < count; i++) _png],
-          'aspectRatios': [for (var i = 0; i < count; i++) 1.4],
+          'aspectRatios': ratios().sublist(first, first + count),
         };
+      case 'pageSizes':
+        checkPassword();
+        return {'pageCount': pageCount, 'aspectRatios': ratios()};
+      case 'closePdf':
+        return null;
       case 'searchPdf':
         checkPassword();
         if ((args['query'] as String).toLowerCase() != 'needle') {
@@ -542,6 +555,87 @@ void main() {
       expect(controller.canSearch, isTrue);
       await tester.pumpWidget(_app(const SizedBox()));
       expect(controller.canSearch, isFalse);
+    });
+  });
+
+  group('pages', () {
+    testWidgets('page batches share one native session, closed with the preview', (tester) async {
+      native
+        ..protected = false
+        ..pageCount = 10
+        ..ratios = (() => List.filled(10, 0.2)); // short pages: all 10 on screen, 3 batches
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf))));
+      await _pumpUntil(tester, find.text('PAGE 1 OF 10'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      final renders = native.calls.where((c) => c.method == 'renderPdf').toList();
+      expect(renders.length, greaterThanOrEqualTo(2), reason: 'more than one batch');
+      final session = (renders.first.arguments as Map)['session'] as int;
+      for (final c in native.calls.where((c) => c.method != 'capabilities')) {
+        expect((c.arguments as Map)['session'], session, reason: c.method);
+      }
+      expect(native.calls.where((c) => c.method == 'closePdf'), isEmpty);
+
+      await tester.pumpWidget(_app(const SizedBox()));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      final close = native.calls.where((c) => c.method == 'closePdf').single;
+      expect((close.arguments as Map)['session'], session);
+    });
+
+    testWidgets('pages not yet drawn take their own size, not the first page\'s', (tester) async {
+      // Four short pages, then tall ones; batches after the first are held back.
+      native
+        ..protected = false
+        ..pageCount = 8
+        ..ratios = (() => [for (var i = 0; i < 8; i++) i < 4 ? 0.25 : 2.0])
+        ..laterBatches = Completer<void>();
+      await tester.pumpWidget(_app(DocumentPreview(file: Future.value(pdf))));
+      await _pumpUntil(tester, find.text('PAGE 1 OF 8'));
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+      expect(native.calls.where((c) => c.method == 'pageSizes'), hasLength(1));
+      final pages = tester
+          .widgetList<AspectRatio>(
+            find.descendant(of: find.byType(ListView), matching: find.byType(AspectRatio)),
+          )
+          .map((a) => a.aspectRatio)
+          .toList();
+      expect(pages.length, greaterThan(4), reason: 'page 5 is built, not yet drawn');
+      expect(pages.take(4), everyElement(closeTo(4.0, 1e-9)), reason: 'short: 1 / 0.25');
+      expect(pages[4], closeTo(0.5, 1e-9), reason: 'tall page 5 at its own size: 1 / 2.0');
+      native.laterBatches!.complete();
+    });
+
+    test('currentDocumentPage follows pages of different heights', () {
+      // Pages 100, 600, 100 high; 10 gaps and padding. Page 2 spans 120..720.
+      int page(double offset) => currentDocumentPage(
+        offset: offset,
+        viewport: 200,
+        contentExtent: 840, // 10 + 100 + 10 + 600 + 10 + 100 + 10
+        pageCount: 3,
+        padding: 10,
+        gap: 10,
+        pageHeights: const [100, 600, 100],
+      );
+      expect(page(0), 1); // middle at 100
+      expect(page(50), 2); // middle at 150
+      expect(page(600), 2); // middle at 700
+      expect(page(640), 3); // middle at 740
+      expect(page(-500), 1);
+      expect(page(9000), 3);
+      // Last pages too short to reach the middle: the end still shows the last one.
+      int short(double offset) => currentDocumentPage(
+        offset: offset,
+        viewport: 400,
+        contentExtent: 840,
+        pageCount: 3,
+        padding: 10,
+        gap: 10,
+        pageHeights: const [600, 100, 100],
+      );
+      expect(short(300), 1); // middle at 500, inside page 1 (10..610)
+      expect(short(420), 2); // middle at 620
+      expect(short(440), 3); // the end (840 - 400)
     });
   });
 

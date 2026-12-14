@@ -63,10 +63,11 @@ jobs:
           arch: x86_64
           target: google_apis
           working-directory: example
-          # One file per run, each capped at 10 min and retried once: on the CI
-          # emulator the tool can hang waiting for the app between files. (The
-          # runner executes each script line on its own, hence one line.)
-          script: for f in integration_test/*_test.dart; do timeout 600 flutter test "$f" || timeout 600 flutter test "$f" || exit 1; done
+          # One file per run, capped at 10 min, up to 3 attempts: the CI emulator can
+          # hang, fail to start the tool's debug service, or drop out between files.
+          # Each attempt first waits for the emulator to be back and booted. (One
+          # line: the runner executes each script line on its own.)
+          script: up() { adb wait-for-device; until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done; }; run() { up; timeout 600 flutter test "$1"; }; for f in integration_test/*_test.dart; do run "$f" || run "$f" || run "$f" || exit 1; done
 
   ios:
     runs-on: macos-latest

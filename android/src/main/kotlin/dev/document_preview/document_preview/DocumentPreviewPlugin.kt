@@ -28,6 +28,9 @@ import java.util.concurrent.Executors
  * - `searchPdf(path, password, query, caseSensitive, wholeWord, firstPage, maxPages)` ->
  *   `{pageCount, matches: [{page, rects}]}`; rects are flat `[left, top, right, bottom, ...]`
  *   fractions of the page.
+ * - `pageSizes(path, password)` -> `{pageCount, aspectRatios}` for every page.
+ * - `closePdf(session)`: the calls above take an optional `session`; with one, the file
+ *   stays open for that session's next calls (a preview's page batches) until this.
  *
  * Protected files fail with `PASSWORD_REQUIRED` or `PASSWORD_INCORRECT`; other failures
  * resolve to null. Dart side: lib/src/renderer.dart.
@@ -37,6 +40,15 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val documents = OpenDocuments<OpenPdf>() // used on the executor thread only
+
+    /** A renderer and the file it reads; closing closes both. */
+    private class OpenPdf(val fd: ParcelFileDescriptor, val renderer: PdfRenderer) : AutoCloseable {
+        override fun close() {
+            renderer.close()
+            fd.close()
+        }
+    }
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
@@ -45,12 +57,21 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
+        executor.execute { documents.closeAll() }
     }
 
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         when (call.method) {
             "capabilities" -> return result.success(mapOf("password" to modern, "search" to modern))
-            "renderPdf", "searchPdf" -> {}
+            "closePdf" -> {
+                val session = call.argument<Int>("session")
+                executor.execute {
+                    session?.let(documents::close)
+                    mainHandler.post { result.success(null) }
+                }
+                return
+            }
+            "renderPdf", "searchPdf", "pageSizes" -> {}
             else -> return result.notImplemented()
         }
         val path = call.argument<String>("path")
@@ -58,20 +79,28 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val password = call.argument<String>("password")
         val firstPage = (call.argument<Int>("firstPage") ?: 0).coerceAtLeast(0)
         val maxPages = (call.argument<Int>("maxPages") ?: DEFAULT_PAGES).coerceAtLeast(1)
+        val session = call.argument<Int>("session")
 
         executor.execute {
             fun reply(block: () -> Unit) = mainHandler.post(block)
             try {
-                val value = if (call.method == "renderPdf") {
-                    val width = (call.argument<Int>("width") ?: DEFAULT_WIDTH).coerceIn(1, MAX_WIDTH)
-                    render(File(path), password, width, firstPage, maxPages)
-                } else {
-                    if (!modern) throw UnsupportedOperationException("PDF search needs Android 15+")
-                    search(
-                        File(path), password, call.argument<String>("query") ?: "",
-                        call.argument<Boolean>("caseSensitive") ?: false,
-                        call.argument<Boolean>("wholeWord") ?: false, firstPage, maxPages,
-                    )
+                val file = File(path)
+                val value = when (call.method) {
+                    "renderPdf" -> {
+                        val width = (call.argument<Int>("width") ?: DEFAULT_WIDTH).coerceIn(1, MAX_WIDTH)
+                        withRenderer(file, password, session) { render(it, width, firstPage, maxPages) }
+                    }
+                    "pageSizes" -> withRenderer(file, password, session) { pageSizes(it) }
+                    else -> {
+                        if (!modern) throw UnsupportedOperationException("PDF search needs Android 15+")
+                        withRenderer(file, password, session) {
+                            search(
+                                it, call.argument<String>("query") ?: "",
+                                call.argument<Boolean>("caseSensitive") ?: false,
+                                call.argument<Boolean>("wholeWord") ?: false, firstPage, maxPages,
+                            )
+                        }
+                    }
                 }
                 reply { result.success(value) }
             } catch (e: SecurityException) {
@@ -88,19 +117,38 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     }
 
     @SuppressLint("NewApi") // LoadParams only when `modern`
-    private fun <T> open(file: File, password: String?, block: (PdfRenderer) -> T): T =
-        ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+    private fun open(file: File, password: String?): OpenPdf {
+        val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+        try {
             val renderer = if (modern && !password.isNullOrEmpty()) {
                 PdfRenderer(fd, LoadParams.Builder().setPassword(password).build())
             } else {
                 PdfRenderer(fd)
             }
-            renderer.use(block)
+            return OpenPdf(fd, renderer)
+        } catch (e: Exception) {
+            fd.close()
+            throw e
+        }
+    }
+
+    /** [block] on the file's renderer: the session's open one, or opened just for this call. */
+    private fun <T> withRenderer(file: File, password: String?, session: Int?, block: (PdfRenderer) -> T): T =
+        if (session != null) {
+            block(documents.get(session, file.path, password) { open(file, password) }.renderer)
+        } else {
+            open(file, password).use { block(it.renderer) }
         }
 
-    // ponytail: reopens the file per call; cache the renderer if batch latency shows up.
-    private fun render(file: File, password: String?, width: Int, firstPage: Int, maxPages: Int): Map<String, Any> =
-        open(file, password) { renderer ->
+    private fun pageSizes(renderer: PdfRenderer): Map<String, Any> = mapOf(
+        "pageCount" to renderer.pageCount,
+        "aspectRatios" to (0 until renderer.pageCount).map { index ->
+            renderer.openPage(index).use { it.height.toDouble() / it.width }
+        },
+    )
+
+    private fun render(renderer: PdfRenderer, width: Int, firstPage: Int, maxPages: Int): Map<String, Any> =
+        run {
             val end = minOf(renderer.pageCount, firstPage + maxPages)
             val aspectRatios = mutableListOf<Double>()
             val pages = (firstPage until end).map { index ->
@@ -127,9 +175,9 @@ class DocumentPreviewPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
      */
     @SuppressLint("NewApi") // only when `modern`
     private fun search(
-        file: File, password: String?, query: String, caseSensitive: Boolean, wholeWord: Boolean,
+        renderer: PdfRenderer, query: String, caseSensitive: Boolean, wholeWord: Boolean,
         firstPage: Int, maxPages: Int,
-    ): Map<String, Any> = open(file, password) { renderer ->
+    ): Map<String, Any> = run {
         val end = minOf(renderer.pageCount, firstPage + maxPages)
         val matches = mutableListOf<Map<String, Any>>()
         for (index in firstPage until end) {

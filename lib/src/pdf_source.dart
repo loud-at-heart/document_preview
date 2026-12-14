@@ -67,10 +67,14 @@ bool _isPasswordError(PlatformException e) =>
 /// before Android 15), by the bundled pdf.js in a headless WebView. pdf.js also
 /// searches PDFs the OS renderer draws but can't search.
 class PdfSource {
-  PdfSource._(this.file, this.password, this._renderer);
+  PdfSource._(this.file, this.password, this._renderer, this._session);
 
   final File file;
   final String? password;
+
+  /// Keeps the file open natively between this source's calls; closed by [dispose].
+  final int _session;
+  static var _sessions = 0;
 
   /// pdf.js drawing the pages, or null for the OS renderer.
   final _PdfJs? _renderer;
@@ -93,12 +97,17 @@ class PdfSource {
       logPreview('Not a PDF: ${file.path}');
       return null;
     }
+    final session = ++_sessions;
     if (!DocumentRenderer.debugForcePdfJs) {
       try {
-        final pages = await _nativeRender(file, password, width, firstPage, maxPages);
-        return pages == null ? null : (PdfSource._(file, password, null), pages);
+        final pages = await _nativeRender(file, password, width, firstPage, maxPages, session);
+        if (pages == null) unawaited(_closeSession(session));
+        return pages == null ? null : (PdfSource._(file, password, null, session), pages);
       } on PlatformException catch (e) {
-        if (!_isPasswordError(e)) return null;
+        if (!_isPasswordError(e)) {
+          unawaited(_closeSession(session));
+          return null;
+        }
         if ((await pdfCapabilities()).password) {
           throw DocumentPasswordException(incorrect: e.code == 'PASSWORD_INCORRECT');
         }
@@ -115,11 +124,12 @@ class PdfSource {
       await js.dispose();
       return null;
     }
-    return (PdfSource._(file, password, js), pages);
+    return (PdfSource._(file, password, js, session), pages);
   }
 
   /// For search only: nothing is opened until the first [search].
-  factory PdfSource.forSearch(File file, {String? password}) => PdfSource._(file, password, null);
+  factory PdfSource.forSearch(File file, {String? password}) =>
+      PdfSource._(file, password, null, ++_sessions);
 
   /// Pages [first] to [first] + [count]; null on failure.
   Future<PdfPages?> render(int first, int count, int width) async {
@@ -127,9 +137,31 @@ class PdfSource {
     final js = _renderer;
     if (js != null) return js.render(first, count, width);
     try {
-      return await _nativeRender(file, password, width, first, count);
+      return await _nativeRender(file, password, width, first, count, _session);
     } on PlatformException catch (e) {
       logPreview('Render failed: $e');
+      return null;
+    }
+  }
+
+  /// Every page's height / width, so pages not yet drawn can be laid out at their
+  /// own size. Null on failure.
+  Future<List<double>?> pageSizes() async {
+    if (_disposed) return null;
+    final js = _renderer;
+    if (js != null) return js.pageSizes();
+    try {
+      final result = await _channel.invokeMapMethod<String, dynamic>('pageSizes', {
+        'path': file.path,
+        'password': password,
+        'session': _session,
+      });
+      final ratios = (result?['aspectRatios'] as List?)?.cast<num>();
+      return ratios == null ? null : [for (final r in ratios) r.toDouble()];
+    } on PlatformException catch (e) {
+      logPreview('Page sizes failed: $e');
+      return null;
+    } on MissingPluginException {
       return null;
     }
   }
@@ -156,6 +188,7 @@ class PdfSource {
           'wholeWord': wholeWord,
           'firstPage': first,
           'maxPages': count,
+          'session': _session,
         });
         return result == null ? null : _searchResult(result);
       } on PlatformException catch (e) {
@@ -177,9 +210,23 @@ class PdfSource {
   }
 
   Future<void> dispose() async {
+    if (_disposed) return;
     _disposed = true;
+    await _closeSession(_session);
     await _renderer?.dispose();
     await (await _searcher)?.dispose();
+  }
+}
+
+/// Lets the native side close the session's file; harmless if it never opened one.
+Future<void> _closeSession(int session) async {
+  if (DocumentRenderer.debugForcePdfJs) return;
+  try {
+    await _channel.invokeMethod<void>('closePdf', {'session': session});
+  } on PlatformException catch (e) {
+    logPreview('Close failed: $e');
+  } on MissingPluginException {
+    // native side needs a full rebuild; nothing is open
   }
 }
 
@@ -189,6 +236,7 @@ Future<PdfPages?> _nativeRender(
   int width,
   int first,
   int count,
+  int session,
 ) async {
   final result = await _channel.invokeMapMethod<String, dynamic>('renderPdf', {
     'path': file.path,
@@ -196,6 +244,7 @@ Future<PdfPages?> _nativeRender(
     'firstPage': first,
     'maxPages': count,
     'password': password,
+    'session': session,
   });
   final pages = (result?['pages'] as List?)?.cast<Uint8List>() ?? const <Uint8List>[];
   if (pages.isEmpty) {
@@ -316,6 +365,18 @@ class _PdfJs {
       return value == null ? null : _searchResult(value);
     } catch (e) {
       logPreview('pdf.js search failed: $e');
+      return null;
+    }
+  }
+
+  Future<List<double>?> pageSizes() async {
+    try {
+      final result = await _controller.callAsyncJavaScript(
+        functionBody: 'return await pdfSizes();',
+      );
+      return [for (final r in (result?.value as List? ?? const [])) (r as num).toDouble()];
+    } catch (e) {
+      logPreview('pdf.js page sizes failed: $e');
       return null;
     }
   }

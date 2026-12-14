@@ -219,14 +219,33 @@
   // sheet's end nears the viewport, each chunk its own table pinned to shared column
   // widths (see appendRows). Chunks more than ~3 screens away are swapped for empty
   // blocks of the same height and redrawn on return, so the page stays small.
-  // ponytail: a merge crossing a chunk boundary is cut there.
+  // A chunk is CHUNK_ROWS rows, longer when a merged cell would cross its end: the
+  // chunk then runs to the merge's last row, so merges are never cut.
   const CHUNK_ROWS = 200;
 
-  // Rows [from, from + CHUNK_ROWS) of the sheet as a table, pinned to the sheet's
-  // column widths when known.
+  // Last row of the chunk starting at row from.
+  function chunkEnd(state, from) {
+    const { range } = state;
+    const merges = state.sheet['!merges'] || [];
+    let to = Math.min(from + CHUNK_ROWS - 1, range.e.r);
+    for (let grew = true; grew;) {
+      grew = false;
+      for (const m of merges) {
+        const end = Math.min(m.e.r, range.e.r); // the range ends early in the first parse
+        if (m.s.r >= from && m.s.r <= to && end > to) {
+          to = end;
+          grew = true;
+        }
+      }
+    }
+    return to;
+  }
+
+  // Rows [from, chunkEnd] of the sheet as a table, pinned to the sheet's column
+  // widths when known.
   function chunkTable(state, from) {
     const { sheet, range } = state;
-    const to = Math.min(from + CHUNK_ROWS - 1, range.e.r);
+    const to = chunkEnd(state, from);
     const ref = sheet['!ref'];
     sheet['!ref'] = XLSX.utils.encode_range({ s: { r: from, c: range.s.c }, e: { r: to, c: range.e.c } });
     const holder = document.createElement('div');
@@ -236,7 +255,7 @@
     const table = holder.querySelector('table') ?? document.createElement('table');
     if (from === range.s.r) table.rows[0]?.classList.add('head');
     if (state.widths?.length) pinColumns(table, state.widths);
-    table.chunk = { state, from };
+    table.chunk = { state, from, to };
     markCells(table);
     return table;
   }
@@ -273,19 +292,19 @@
       state.rowHeight = table.getBoundingClientRect().height / table.rows.length;
     }
     nearRows.observe(table);
-    state.next += CHUNK_ROWS;
+    state.next = table.chunk.to + 1;
   }
 
   // Adds the sheet's next chunk as a blank of about its height, drawn once it nears the
   // screen: lets a search result far down be reached without drawing every row above.
   function appendBlank(state) {
     const blank = document.createElement('div');
-    const rows = Math.min(CHUNK_ROWS, state.range.e.r - state.next + 1);
-    blank.style.height = rows * (state.rowHeight || 20) + 'px';
-    blank.chunk = { state, from: state.next };
+    const to = chunkEnd(state, state.next);
+    blank.style.height = (to - state.next + 1) * (state.rowHeight || 20) + 'px';
+    blank.chunk = { state, from: state.next, to };
     state.card.insertBefore(blank, state.end);
     nearRows.observe(blank);
-    state.next += CHUNK_ROWS;
+    state.next = to + 1;
   }
 
   // Natural column widths of a chunk, from a row with one cell per column.
@@ -391,6 +410,15 @@
               state.widths = null;
             }
             range.e.r = whole.e.r;
+            // A merge from the first rows running past them: redraw that chunk whole.
+            const first = state.card.querySelector('table');
+            if (first && chunkEnd(state, first.chunk.from) > first.chunk.to) {
+              const table = chunkTable(state, first.chunk.from);
+              nearRows.unobserve(first);
+              first.replaceWith(table);
+              nearRows.observe(table);
+              state.next = table.chunk.to + 1;
+            }
             if (state.next <= range.e.r) moreRows.observe(state.end);
           }
           markFullyParsed();
@@ -601,9 +629,9 @@
 
   // Highlights the matching cells of a chunk table.
   function markCells(table) {
-    const { state, from } = table.chunk;
+    const { state, from, to } = table.chunk;
     if (!state.hitsByRow?.size) return;
-    for (let r = from; r < from + CHUNK_ROWS; r++) {
+    for (let r = from; r <= to; r++) {
       for (const c of state.hitsByRow.get(r) ?? []) {
         // The matched text is marked, as in documents, so "2 of 3" in one cell is visible.
         const cell = cellElement(table, r, c);
@@ -614,12 +642,15 @@
 
   // The cell of a sheet hit, drawing its chunk first if it isn't on the page.
   function sheetCell({ state, r, c }) {
-    const from = state.range.s.r + Math.floor((r - state.range.s.r) / CHUNK_ROWS) * CHUNK_ROWS;
-    while (state.next < from) appendBlank(state);
-    if (state.next === from) appendRows(state);
-    let chunk = Array.from(state.card.children).find((el) => el.chunk?.from === from);
+    while (state.next <= r) {
+      if (chunkEnd(state, state.next) >= r) appendRows(state);
+      else appendBlank(state);
+    }
+    let chunk = Array.from(state.card.children).find(
+      (el) => el.chunk && el.chunk.from <= r && r <= el.chunk.to,
+    );
     if (chunk && chunk.tagName !== 'TABLE') {
-      const table = chunkTable(state, from);
+      const table = chunkTable(state, chunk.chunk.from);
       nearRows.unobserve(chunk);
       chunk.replaceWith(table);
       nearRows.observe(table);
@@ -669,8 +700,21 @@
     return { pageCount: pdfDocument.numPages, pages };
   }
 
+  // Every page's height / width.
+  async function pdfSizes() {
+    const ratios = [];
+    for (let i = 1; i <= pdfDocument.numPages; i++) {
+      const page = await pdfDocument.getPage(i);
+      const { width, height } = page.getViewport({ scale: 1 });
+      ratios.push(height / width);
+      page.cleanup();
+    }
+    return ratios;
+  }
+
   // Matches on pages [first, first + count), with rectangles as fractions of the page.
-  // ponytail: rectangles assume horizontal text; rotated text gets a rough box.
+  // Each rectangle bounds the matched part of a text run, along the run's own
+  // direction, so rotated and vertical text get a box around the glyphs too.
   async function pdfSearch(query, caseSensitive, wholeWord, first, count) {
     const match = matcher(query, caseSensitive, wholeWord);
     const matches = [];
@@ -689,13 +733,23 @@
         for (const { item, start: at } of spans) {
           const length = item.str.length;
           if (!length || at + length <= start || at >= end) continue;
-          const [, , c, d, x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
-          const height = Math.hypot(c, d);
-          const from = (Math.max(start, at) - at) / length;
-          const to = (Math.min(end, at + length) - at) / length;
+          // Text space on the page: (a, b) runs along the baseline, (c, d) up the glyphs.
+          const [a, b, c, d, x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+          const run = Math.hypot(a, b) || 1;
+          const [ux, uy] = [a / run, b / run]; // unit vector along the text
+          const from = item.width * (Math.max(start, at) - at) / length;
+          const to = item.width * (Math.min(end, at + length) - at) / length;
+          const xs = [], ys = [];
+          for (const along of [from, to]) {
+            for (const up of [1, -0.25]) { // ascent, and a little below the baseline
+              xs.push(x + ux * along + c * up);
+              ys.push(y + uy * along + d * up);
+            }
+          }
           rects.push(
-            (x + item.width * from) / viewport.width, (y - height) / viewport.height,
-            (x + item.width * to) / viewport.width, (y + height * 0.25) / viewport.height,
+            Math.max(0, Math.min(...xs)) / viewport.width, Math.max(0, Math.min(...ys)) / viewport.height,
+            Math.min(viewport.width, Math.max(...xs)) / viewport.width,
+            Math.min(viewport.height, Math.max(...ys)) / viewport.height,
           );
         }
         matches.push({ page: i, rects });

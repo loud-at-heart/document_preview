@@ -119,7 +119,9 @@ class _DocumentThumbnailState extends State<DocumentThumbnail> {
 /// 1-based page whose area sits under the middle of the viewport, for the
 /// "Page x of y" badge. Clamped, so iOS bounce overscroll (negative or past-the-end
 /// offsets) can't yield page 0 or n+1.
-// ponytail: assumes equal-height pages (true for almost every document).
+///
+/// Pages are taken as equal height unless [pageHeights] gives each one's height. At
+/// the end of the document it is always the last page.
 int currentDocumentPage({
   required double offset,
   required double viewport,
@@ -127,7 +129,19 @@ int currentDocumentPage({
   required int pageCount,
   required double padding,
   required double gap,
+  List<double>? pageHeights,
 }) {
+  // Scrolled to the end: the last page, even when short pages never reach the middle.
+  if (pageCount > 0 && offset >= contentExtent - viewport - 1) return pageCount;
+  if (pageHeights != null && pageHeights.length == pageCount && pageCount > 0) {
+    final middle = offset + viewport / 2;
+    var bottom = padding;
+    for (var i = 0; i < pageCount; i++) {
+      bottom += pageHeights[i] + gap;
+      if (middle < bottom) return i + 1;
+    }
+    return pageCount;
+  }
   // contentExtent = 2*padding + n*pageHeight + (n-1)*gap
   final stride = (contentExtent - 2 * padding + gap) / pageCount; // pageHeight + gap
   if (stride <= 0) return 1;
@@ -372,6 +386,19 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
     _pageCount = pages.pageCount;
     _storePages(0, pages);
     _setStatus(_PreviewStatus.loaded);
+    if (_pageCount > pages.pages.length) unawaited(_loadPageSizes(source));
+  }
+
+  /// Every page's shape, so pages not drawn yet are laid out at their own size and
+  /// nothing shifts when they arrive (documents mixing page sizes).
+  Future<void> _loadPageSizes(PdfSource source) async {
+    final ratios = await source.pageSizes();
+    if (!mounted || ratios == null || source != _pdfSource) return;
+    setState(() {
+      for (var i = 0; i < ratios.length; i++) {
+        _aspectRatios.putIfAbsent(i, () => ratios[i]);
+      }
+    });
   }
 
   void _submitPassword(String password) {
@@ -468,6 +495,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       pageCount: _pageCount,
       padding: _pagePadding.vertical / 2,
       gap: _pageGap,
+      pageHeights: _pageHeights(),
     );
     if (page != _currentPage) setState(() => _currentPage = page);
   }
@@ -596,6 +624,12 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
   }
 
   double _aspectRatioOf(int page) => _aspectRatios[page] ?? _aspectRatios[0] ?? 1.414;
+
+  /// Each page's laid-out height, as the list draws them.
+  List<double> _pageHeights() {
+    final pageWidth = (context.size?.width ?? 0) - _pagePadding.horizontal;
+    return [for (var i = 0; i < _pageCount; i++) pageWidth * _aspectRatioOf(i)];
+  }
 
   /// Centres the match's first line; pages not yet rendered count at the first
   /// page's shape, the same as the list lays them out.
@@ -901,7 +935,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _SearchTar
       _fetchPages(); // runs until its first await; setState only happens after
     }
     final matches = _pdfMatchesByPage[index];
-    // ponytail: unrendered pages take the first page's shape; mixed sizes shift a little on load.
+    // Pages not yet drawn: the shape from pageSizes, or the first page's until it arrives.
     return AspectRatio(
       aspectRatio: 1 / _aspectRatioOf(index),
       child: DecoratedBox(
