@@ -10,6 +10,12 @@
 
 Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no network is used.
 
+<p>
+  <img src="https://raw.githubusercontent.com/loud-at-heart/document_preview/main/screenshots/01_gallery.png" width="250" alt="Samples gallery with first-page thumbnails of PDF, Word and other documents">
+  <img src="https://raw.githubusercontent.com/loud-at-heart/document_preview/main/screenshots/08_search.gif" width="250" alt="Typing a search in a Word document: matches highlighted, with a count and next/previous">
+  <img src="https://raw.githubusercontent.com/loud-at-heart/document_preview/main/screenshots/05_password.png" width="250" alt="Password prompt for a protected PDF">
+</p>
+
 | Format | Preview | Thumbnail |
 |---|---|---|
 | `.pdf` | OS renderer (Android `PdfRenderer`, iOS PDFKit) → page images in a Flutter list; password-protected PDFs too | ✓ |
