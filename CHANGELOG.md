@@ -1,4 +1,11 @@
 ## Unreleased
+* Web and macOS. Web: the bundled page runs in an iframe (no WebView), PDFs through
+  pdf.js (password prompt and search included), legacy DOC/PPT as text. macOS: the iOS
+  PDFKit code (now one `darwin/` source for both), WKWebView, Quick Look thumbnails for
+  DOC/PPT, which preview as text.
+* `DocumentPreview(bytes:, fileName:)` and `DocumentThumbnail(loadBytes:, fileName:)`:
+  documents from memory, on every platform (the only input on web). `file:` and `load:`
+  are unchanged, but now optional: give one of the two.
 
 * PDFs stay open between page batches on Android and iOS instead of being reopened
   for every batch, and are closed with the preview.
