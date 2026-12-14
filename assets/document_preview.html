@@ -785,6 +785,7 @@
   let reportedPage = null;
   function reportPage() {
     const [page, count] = currentPage();
+    debugPage('report ' + page + '/' + count);
     if (reportedPage === `${page}/${count}`) return;
     reportedPage = `${page}/${count}`;
     window.flutter_inappwebview?.callHandler('page', page, count);
@@ -796,7 +797,25 @@
 
   // Scrolls page (1-based) to the top, or to the middle when it is shorter than the
   // screen, so it is the page under the middle.
+  // ponytail: TEMPORARY CI diagnostics for #12, remove before merge.
+  function debugPage(what) {
+    const root = document.scrollingElement;
+    const v = window.visualViewport;
+    const rects = [...pages()].map((el) => {
+      const r = el.getBoundingClientRect();
+      return Math.round(r.top) + '+' + Math.round(r.height);
+    });
+    console.log('PAGEDBG ' + what + ' scrollTop=' + root.scrollTop + ' scrollH=' + root.scrollHeight +
+      ' clientH=' + root.clientHeight + ' innerH=' + innerHeight +
+      (v ? ' vv.pageTop=' + Math.round(v.pageTop) + ' vv.offTop=' + Math.round(v.offsetTop) +
+        ' vv.h=' + Math.round(v.height) + ' vv.scale=' + v.scale.toFixed(2) : ' no vv') +
+      ' pages=' + rects.join(','));
+  }
+
   async function goToPage(page, smooth) {
+    debugPage('goTo ' + page + ' before');
+    setTimeout(() => debugPage('goTo ' + page + ' +500ms'), 500);
+    setTimeout(() => debugPage('goTo ' + page + ' +1500ms'), 1500);
     const el = pages()[page - 1];
     if (!el) return;
     const options = {
@@ -806,6 +825,7 @@
     // Slides draw as they near the screen: pptx-renderer mounts this one first.
     if (pptxViewer) await pptxViewer.goToSlide(page - 1, options);
     else el.scrollIntoView(options);
+    debugPage('goTo ' + page + ' done ' + JSON.stringify(options));
   }
 
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
