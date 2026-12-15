@@ -951,6 +951,17 @@
     // Slides draw as they near the screen: pptx-renderer mounts this one first.
     if (pptxViewer) await pptxViewer.goToSlide(page - 1, options);
     else el.scrollIntoView(options);
+    if (smooth) return;
+    // Zoomed in, iOS WebKit can move the view back as the zoom settles: for a
+    // second, put it back if it left the page (unless the user touched it).
+    let touched = false;
+    const touch = () => { touched = true; };
+    addEventListener('touchstart', touch, { passive: true });
+    for (let i = 0; i < 5 && !touched; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (!touched && currentPage()[0] !== page) el.scrollIntoView(options);
+    }
+    removeEventListener('touchstart', touch);
   }
 
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
