@@ -44,6 +44,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
+          cache: gradle # Maven Central rate-limits (429) uncached CI downloads
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
