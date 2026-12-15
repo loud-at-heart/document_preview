@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 * Web and macOS. Web: the bundled page runs in an iframe (no WebView), PDFs through
   pdf.js (password prompt and search included), legacy DOC/PPT as text. macOS: the iOS
   PDFKit code (now one `darwin/` source for both), WKWebView, Quick Look thumbnails for
