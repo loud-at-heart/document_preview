@@ -12,9 +12,11 @@ import 'package:path_provider/path_provider.dart';
 
 Future<File> _sample(String name) async {
   final data = await rootBundle.load('assets/$name');
-  return File(
+  // create: macOS's temp folder may not exist yet.
+  final file = await File(
     '${(await getTemporaryDirectory()).path}/$name',
-  ).writeAsBytes(data.buffer.asUint8List());
+  ).create(recursive: true);
+  return file.writeAsBytes(data.buffer.asUint8List());
 }
 
 /// Real time passes (pump alone doesn't wait in a live binding).

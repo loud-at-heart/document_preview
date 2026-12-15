@@ -14,8 +14,10 @@ Offline document preview for Flutter: PDF via the OS renderer (PdfRenderer/PDFKi
   s.author           = { 'loud-at-heart' => 'https://github.com/loud-at-heart' }
   s.source           = { :path => '.' }
   s.source_files = 'document_preview/Sources/document_preview/**/*'
-  s.dependency 'Flutter'
-  s.platform = :ios, '15.0'
+  s.ios.dependency 'Flutter'
+  s.osx.dependency 'FlutterMacOS'
+  s.ios.deployment_target = '15.0'
+  s.osx.deployment_target = '10.15'
 
   # Flutter.framework does not contain a i386 slice.
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'i386' }

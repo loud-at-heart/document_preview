@@ -38,6 +38,7 @@ dependencies:
   flutter_inappwebview: ^6.1.5
   material_ui: ^1.0.0
   url_launcher: ^6.3.0
+  web: ^1.1.0
   xml: '>=6.5.0 <8.0.0'
 
 dev_dependencies:
@@ -53,6 +54,13 @@ flutter:
         pluginClass: DocumentPreviewPlugin
       ios:
         pluginClass: DocumentPreviewPlugin
+        sharedDarwinSource: true
+      macos:
+        pluginClass: DocumentPreviewPlugin
+        sharedDarwinSource: true
+      web:
+        pluginClass: DocumentPreviewWeb
+        fileName: document_preview_web.dart
 
   assets:
     - assets/

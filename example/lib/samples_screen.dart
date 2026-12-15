@@ -1,6 +1,5 @@
-import 'dart:io';
-
 import 'package:document_preview/document_preview.dart';
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'preview_sheet.dart';
@@ -93,7 +92,7 @@ class SamplesScreen extends StatefulWidget {
     required this.openPreview,
   });
 
-  final Future<File> Function(String file) load;
+  final Future<Uint8List> Function(String file) load;
   final ValueNotifier<ThemeMode> themeMode;
   final void Function(BuildContext context, String file) openPreview;
 
@@ -308,7 +307,7 @@ class _SampleCard extends StatelessWidget {
   });
 
   final _Sample sample;
-  final Future<File> Function(String file) load;
+  final Future<Uint8List> Function(String file) load;
   final VoidCallback onOpen;
 
   @override
@@ -339,7 +338,8 @@ class _SampleCard extends StatelessWidget {
                           child: Align(
                             alignment: Alignment.bottomCenter,
                             child: DocumentThumbnail(
-                              load: () => load(sample.file),
+                              loadBytes: () => load(sample.file),
+                              fileName: sample.file,
                               size: Size(box.maxWidth - 32, box.maxHeight - 16),
                               spacing: 0,
                               fallback: Center(

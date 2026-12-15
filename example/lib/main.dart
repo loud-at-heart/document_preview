@@ -1,9 +1,6 @@
-import 'dart:io';
-
 import 'package:document_preview/document_preview.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
 
 import 'samples_screen.dart';
 
@@ -22,7 +19,7 @@ void main() => runApp(
         brightness: Brightness.dark,
       ),
       home: SamplesScreen(
-        load: _sampleFile,
+        load: _sample,
         themeMode: _themeMode,
         openPreview: (context, name) => Navigator.push(
           context,
@@ -33,12 +30,10 @@ void main() => runApp(
   ),
 );
 
-/// Copies a bundled sample to a temp file: the plugin previews local files.
-Future<File> _sampleFile(String name) async {
-  final file = File('${(await getTemporaryDirectory()).path}/$name');
-  final data = await rootBundle.load('assets/$name');
-  return file.writeAsBytes(data.buffer.asUint8List());
-}
+/// A bundled sample's bytes: previewed with `DocumentPreview(bytes:)`, which every
+/// platform takes, web included (no file paths there).
+Future<Uint8List> _sample(String name) async =>
+    (await rootBundle.load('assets/$name')).buffer.asUint8List();
 
 class _PreviewScreen extends StatefulWidget {
   const _PreviewScreen(this.name);
@@ -50,7 +45,7 @@ class _PreviewScreen extends StatefulWidget {
 }
 
 class _PreviewScreenState extends State<_PreviewScreen> {
-  late final Future<File?> _file = _sampleFile(widget.name);
+  late final Future<Uint8List?> _bytes = _sample(widget.name);
   final _search = DocumentPreviewController();
   bool _searching = false;
   bool _wrap = false;
@@ -176,7 +171,8 @@ class _PreviewScreenState extends State<_PreviewScreen> {
         minimum: const EdgeInsets.all(16),
         child: DocumentPreview(
           key: ValueKey(_wrap),
-          file: _file,
+          bytes: _bytes,
+          fileName: widget.name,
           controller: _search,
           wrapSheetText: _wrap,
         ),

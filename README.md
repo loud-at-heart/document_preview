@@ -5,10 +5,10 @@
 [![pub points](https://img.shields.io/pub/points/document_preview)](https://pub.dev/packages/document_preview/score)
 [![pub likes](https://img.shields.io/pub/likes/document_preview)](https://pub.dev/packages/document_preview/score)
 [![downloads](https://img.shields.io/pub/dm/document_preview)](https://pub.dev/packages/document_preview/score)
-[![platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS-blue)](https://pub.dev/packages/document_preview)
+[![platforms](https://img.shields.io/badge/platforms-Android%20%7C%20iOS%20%7C%20macOS%20%7C%20web-blue)](https://pub.dev/packages/document_preview)
 [![license: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no network is used.
+Offline document preview for Flutter on Android, iOS, macOS and web. Nothing is uploaded; no network is used.
 
 <p>
   <img src="https://raw.githubusercontent.com/loud-at-heart/document_preview/main/screenshots/01_gallery.png" width="250" alt="Samples gallery with first-page thumbnails of PDF, Word and other documents">
@@ -18,13 +18,13 @@ Offline document preview for Flutter on Android and iOS. Nothing is uploaded; no
 
 | Format | Preview | Thumbnail |
 |---|---|---|
-| `.pdf` | OS renderer (Android `PdfRenderer`, iOS PDFKit) → page images in a Flutter list; password-protected PDFs too | ✓ |
-| `.docx` `.docm` | bundled [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) in a WebView; text fallback | ✓ |
-| `.xlsx` `.xlsm` `.xls` | bundled [SheetJS CE](https://sheetjs.com) in a WebView: values, merges, number formats; cell styles for `.xlsx`/`.xlsm` | ✓ |
-| `.csv` `.tsv` | SheetJS, recognised by file extension | ✓ |
-| `.pptx` `.pptm` | bundled [pptx-renderer](https://github.com/aiden0z/pptx-renderer) in a WebView | ✓ |
-| `.rtf` | bundled [rtf.js](https://github.com/tbluemel/rtf.js) in a WebView; text fallback | ✓ |
-| `.doc` `.ppt` | iOS: WKWebView's native Office rendering. Android: text only, read in Dart | iOS only (Quick Look) |
+| `.pdf` | OS renderer (Android `PdfRenderer`, iOS/macOS PDFKit; pdf.js on web) → page images in a Flutter list; password-protected PDFs too | ✓ |
+| `.docx` `.docm` | bundled [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) in a WebView (an iframe on web); text fallback | ✓ (not web) |
+| `.xlsx` `.xlsm` `.xls` | bundled [SheetJS CE](https://sheetjs.com) in a WebView: values, merges, number formats; cell styles for `.xlsx`/`.xlsm` | ✓ (not web) |
+| `.csv` `.tsv` | SheetJS, recognised by file extension | ✓ (not web) |
+| `.pptx` `.pptm` | bundled [pptx-renderer](https://github.com/aiden0z/pptx-renderer) in a WebView | ✓ (not web) |
+| `.rtf` | bundled [rtf.js](https://github.com/tbluemel/rtf.js) in a WebView; text fallback | ✓ (not web) |
+| `.doc` `.ppt` | iOS: WKWebView's native Office rendering. Android, macOS, web: text only, read in Dart | iOS, macOS (Quick Look) |
 
 Formats are detected from file content (magic bytes, zip entries, OLE streams), so a
 wrong or missing extension is fine, except for CSV/TSV.
@@ -32,7 +32,8 @@ wrong or missing extension is fine, except for CSV/TSV.
 Every format is searchable with highlights, a match count and next/previous, except
 `.doc`/`.ppt` on iOS (drawn by Apple's viewer). The JS renderers load only when their
 format is opened. The bundled [pdf.js](https://mozilla.github.io/pdf.js/) is used only
-where the OS can't do it: protected PDFs and PDF search before Android 15.
+where the OS can't do it: protected PDFs and PDF search before Android 15, and every
+PDF on web.
 
 ## Usage
 
@@ -41,8 +42,14 @@ where the OS can't do it: protected PDFs and PDF search before Android 15.
 late final Future<File?> file = downloadOrPick(); // create once, not in build
 DocumentPreview(file: file);
 
+// From memory, on any platform; the only way on web (no file paths there). The name's
+// extension tells CSV/TSV apart; other formats are detected from the content.
+late final Future<Uint8List?> bytes = fetchBytes();
+DocumentPreview(bytes: bytes, fileName: 'report.xlsx');
+
 // First-page thumbnail, with your own fallback while loading or on failure.
 DocumentThumbnail(load: () async => file, fallback: const Icon(Icons.description));
+DocumentThumbnail(loadBytes: () => bytes, fileName: 'report.pdf', fallback: ...);
 
 // Lower level.
 final pdf = await DocumentRenderer.renderPdf(file, width: 1080); // JPEG pages
@@ -125,7 +132,13 @@ the `loadingTitle`, `unavailableTitle`, ... parameters.
 
 ## Setup
 
-- Flutter 3.44+, Android minSdk 24, iOS 15.
+- Flutter 3.44+, Android minSdk 24, iOS 15, macOS 10.15.
+- **macOS:** with the App Sandbox on, give the app the
+  `com.apple.security.network.client` entitlement (WKWebView needs it to load the
+  bundled page; nothing is fetched), and read access to the files you preview.
+- **Web:** pass `bytes:`; `file:` and `DocumentRenderer`'s `File` methods are for the
+  other platforms. The renderers run in a same-origin iframe, so a strict
+  Content-Security-Policy must allow `frame-src 'self'`.
 - **Android Gradle Plugin 9:** add `flutter_inappwebview: ^6.2.0-beta.3` to your app's
   dependencies; 6.1.x still uses the removed `proguard-android.txt`.
 
@@ -135,7 +148,9 @@ the `loadingTitle`, `unavailableTitle`, ... parameters.
   borders, alignment, wrap, number formats, column widths and row heights. Not shown:
   conditional formatting, pattern and gradient fills, font names, charts and images.
   Legacy `.xls` and CSV/TSV show values and number formats only.
-- Legacy `.doc`/`.ppt` on Android are text only, marked as such in the preview.
+- Legacy `.doc`/`.ppt` on Android, macOS and web are text only, marked as such in the preview.
+- Web thumbnails: PDFs only; other formats show the fallback (a browser can't
+  screenshot the rendered page). Links in documents open in a new tab.
 - DOCX/RTF use the fonts on the device. Documents set in Calibri or Cambria may lay out differently.
 - Text fallback keeps paragraphs, bold, headings and bullets only.
 

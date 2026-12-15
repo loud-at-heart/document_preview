@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:document_preview/document_preview.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -12,7 +10,7 @@ import 'pinch_hint.dart';
 Future<void> showPreviewSheet(
   BuildContext context, {
   required List<String> names,
-  required Future<File> Function(String name) load,
+  required Future<Uint8List> Function(String name) load,
   required void Function(String name) openFullScreen,
   int initial = 0,
 }) => showModalBottomSheet<void>(
@@ -93,7 +91,7 @@ class _PreviewSheet extends StatefulWidget {
   });
 
   final List<String> names;
-  final Future<File> Function(String name) load;
+  final Future<Uint8List> Function(String name) load;
   final int initial;
   final void Function(String name) openFullScreen;
 
@@ -103,7 +101,7 @@ class _PreviewSheet extends StatefulWidget {
 
 class _PreviewSheetState extends State<_PreviewSheet> {
   late int _index = widget.initial;
-  late Future<File?> _file = widget.load(_name);
+  late Future<Uint8List?> _file = widget.load(_name);
   late Future<int?> _bytes = _sizeOf(_file);
   final _search = DocumentPreviewController();
   bool _searching = false;
@@ -118,8 +116,8 @@ class _PreviewSheetState extends State<_PreviewSheet> {
     DocumentType.csv,
   ].extensions.contains(_name.split('.').last.toLowerCase());
 
-  static Future<int?> _sizeOf(Future<File?> file) async =>
-      (await file)?.length();
+  static Future<int?> _sizeOf(Future<Uint8List?> file) async =>
+      (await file)?.length;
 
   @override
   void dispose() {
@@ -143,20 +141,12 @@ class _PreviewSheetState extends State<_PreviewSheet> {
   /// First time a document is on screen: show how to zoom. Not over a password
   /// prompt, which has nothing to zoom yet.
   Future<void> _loadingDone() async {
-    if (await PinchHintMemory.seen() || await _isLocked()) return;
+    if (await PinchHintMemory.seen() || _isLocked) return;
     if (mounted) setState(() => _showHint = true);
   }
 
-  Future<bool> _isLocked() async {
-    final file = await _file;
-    if (file == null) return false;
-    try {
-      await DocumentRenderer.renderPdf(file, width: 32, maxPages: 1);
-      return false;
-    } on DocumentPasswordException {
-      return true;
-    }
-  }
+  // ponytail: the samples' one protected PDF, by name.
+  bool get _isLocked => _name == 'sample_protected.pdf';
 
   void _hintDismissed() {
     setState(() => _showHint = false);
@@ -234,7 +224,8 @@ class _PreviewSheetState extends State<_PreviewSheet> {
                   fit: StackFit.expand,
                   children: [
                     DocumentPreview(
-                      file: _file,
+                      bytes: _file,
+                      fileName: _name,
                       controller: _search,
                       wrapSheetText: _wrap,
                       onLoadingDone: _loadingDone,

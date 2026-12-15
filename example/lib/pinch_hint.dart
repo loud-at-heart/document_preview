@@ -1,19 +1,24 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:lottie/lottie.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Whether the zoom hint has been dismissed before: a marker file, so it survives
 /// restarts without adding a preferences package to the example.
+/// On web (no files) it lasts until the page reloads.
 abstract final class PinchHintMemory {
+  static bool _seenOnWeb = false;
+
   static Future<File> get _marker async =>
       File('${(await getApplicationSupportDirectory()).path}/pinch_hint_seen');
 
-  static Future<bool> seen() async => (await _marker).exists();
+  static Future<bool> seen() async =>
+      kIsWeb ? _seenOnWeb : (await _marker).exists();
 
   static Future<void> markSeen() async =>
-      (await _marker).create(recursive: true);
+      kIsWeb ? _seenOnWeb = true : (await _marker).create(recursive: true);
 }
 
 /// A coach mark over the preview: two fingertips pinch outward over a page that
