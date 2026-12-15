@@ -23,6 +23,11 @@ const _inkSecondary = Color(0xFF59566C);
 const _doubleTapZoom = 2.5;
 const _maxZoom = 5.0;
 
+/// The macOS WKWebView plugin has no zoomBy/getZoomScale (UnimplementedError).
+// ponytail: zoom buttons do nothing for web-rendered documents on macOS; a CSS
+// zoom in the page would cover it if that matters.
+bool get _webViewZooms => defaultTargetPlatform != TargetPlatform.macOS;
+
 /// First-page thumbnail of a document (PDF natively, pdf.js on web; DOCX, RTF, XLSX,
 /// XLS, CSV and PPTX via the bundled JS renderers; DOC and PPT via Quick Look on iOS
 /// and macOS). Shows [fallback] while loading and whenever no thumbnail can be made
@@ -637,7 +642,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
 
   @override
   Future<void> zoom(double? factor) async {
-    final web = _isWebDocument ? _webController : null;
+    final web = _isWebDocument && _webViewZooms ? _webController : null;
     if (web != null) {
       final scale = await web.getZoomScale() ?? 1;
       final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
@@ -1014,6 +1019,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
   /// zoomed in -> back to fit, at fit -> [_doubleTapZoom]x centred on the tap.
   // ponytail: Android scroll maths (px = css * zoom * dpr) unverified on a device.
   Future<void> _webDoubleTap(InAppWebViewController controller, List<dynamic> args) async {
+    if (!_webViewZooms) return;
     final scale = await controller.getZoomScale() ?? 1;
     if (scale > 1.05) return controller.zoomBy(zoomFactor: 1 / scale);
     await controller.zoomBy(zoomFactor: _doubleTapZoom);
