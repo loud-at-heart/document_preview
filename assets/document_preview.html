@@ -920,6 +920,15 @@
     if (root.scrollHeight <= height + 1) return [Math.min(1, all.length), all.length];
     if (top + height >= root.scrollHeight - 1) return [all.length, all.length];
     const middle = (view?.offsetTop ?? 0) + height / 2;
+    // The page under the middle of the screen, by hit test: older WebViews give
+    // unscaled rects for elements inside a CSS zoom (the zoom buttons), hits are right.
+    const x = (view?.offsetLeft ?? 0) + (view?.width ?? root.clientWidth) / 2;
+    const list = [...all];
+    for (const dy of [0, -24, 24, -72, 72]) { // a probe can land in the gap between pages
+      const hit = document.elementFromPoint?.(x, middle + dy);
+      const i = hit ? list.findIndex((el) => el.contains(hit)) : -1;
+      if (i >= 0) return [i + 1, all.length];
+    }
     let page = 1;
     all.forEach((el, i) => { if (el.getBoundingClientRect().top <= middle) page = i + 1; });
     return [page, all.length];
@@ -930,7 +939,6 @@
   let reportedPage = null;
   function reportPage() {
     const [page, count] = currentPage();
-    debugPage('report ' + page + '/' + count);
     if (reportedPage === `${page}/${count}`) return;
     reportedPage = `${page}/${count}`;
     window.flutter_inappwebview?.callHandler('page', page, count);
@@ -942,27 +950,7 @@
 
   // Scrolls page (1-based) to the top, or to the middle when it is shorter than the
   // screen, so it is the page under the middle.
-  // ponytail: TEMPORARY CI diagnostics for the iOS zoomed jump; remove before merge.
-  const t0 = Date.now();
-  function debugPage(what) {
-    const root = document.scrollingElement;
-    const v = window.visualViewport;
-    const rects = [...pages()].map((el) => {
-      const r = el.getBoundingClientRect();
-      return Math.round(r.top) + '+' + Math.round(r.height);
-    });
-    console.log('PAGEDBG t=' + (Date.now() - t0) + ' ' + what + ' scrollTop=' + root.scrollTop +
-      ' scrollH=' + root.scrollHeight + ' clientH=' + root.clientHeight +
-      (v ? ' vv.pageTop=' + Math.round(v.pageTop) + ' vv.offTop=' + Math.round(v.offsetTop) +
-        ' vv.h=' + Math.round(v.height) + ' vv.scale=' + v.scale.toFixed(2) : ' no vv') +
-      ' pages=' + rects.join(','));
-  }
-  addEventListener('scroll', () => debugPage('scroll'), { passive: true });
-  window.visualViewport?.addEventListener('scroll', () => debugPage('vv-scroll'));
-  window.visualViewport?.addEventListener('resize', () => debugPage('vv-resize'));
-
   async function goToPage(page, smooth) {
-    debugPage('goTo ' + page + ' before smooth=' + smooth);
     const el = pages()[page - 1];
     if (!el) return;
     const options = {
@@ -972,8 +960,6 @@
     // Slides draw as they near the screen: pptx-renderer mounts this one first.
     if (pptxViewer) await pptxViewer.goToSlide(page - 1, options);
     else el.scrollIntoView(options);
-    debugPage('goTo ' + page + ' done ' + JSON.stringify(options));
-    setTimeout(() => debugPage('goTo ' + page + ' +500ms'), 500);
   }
 
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
@@ -1004,7 +990,6 @@
     fitToWidth();
     root.scrollLeft = x * userZoom - root.clientWidth / 2;
     root.scrollTop = y * userZoom - root.clientHeight / 2;
-    debugPage('zoomBy ' + factor + ' -> ' + userZoom);
     reportPage();
   }
 
