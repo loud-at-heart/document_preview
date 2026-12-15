@@ -23,9 +23,8 @@ const _inkSecondary = Color(0xFF59566C);
 const _doubleTapZoom = 2.5;
 const _maxZoom = 5.0;
 
-/// The macOS WKWebView plugin has no zoomBy/getZoomScale (UnimplementedError).
-// ponytail: zoom buttons do nothing for web-rendered documents on macOS; a CSS
-// zoom in the page would cover it if that matters.
+/// The macOS WKWebView plugin has no zoomBy/getZoomScale (UnimplementedError), so
+/// double tap doesn't zoom there; the zoom buttons zoom in the page instead.
 bool get _webViewZooms => defaultTargetPlatform != TargetPlatform.macOS;
 
 /// First-page thumbnail of a document (PDF natively, pdf.js on web; DOCX, RTF, XLSX,
@@ -642,12 +641,10 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
 
   @override
   Future<void> zoom(double? factor) async {
-    final web = _isWebDocument && _webViewZooms ? _webController : null;
-    if (web != null) {
-      final scale = await web.getZoomScale() ?? 1;
-      final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
-      logPreview('ZOOMDBG zoom factor=$factor scale=$scale to=$to'); // TEMPORARY
-      if ((to - scale).abs() > 0.01) await web.zoomBy(zoomFactor: to / scale);
+    // CSS zoom in the page (see zoomBy there): a WebView zoomed from code on iOS
+    // loses track of what's on screen, and macOS and web can't zoom it at all.
+    if (_isWebDocument) {
+      await _callPage('zoomBy(factor);', {'factor': factor});
       return;
     }
     if (!mounted || (_pdfSource == null && _paragraphs.isEmpty)) return;
