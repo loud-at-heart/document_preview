@@ -128,6 +128,30 @@ void main() {
     expect(File(path).existsSync(), isFalse);
   });
 
+  testWidgets('a new file or bytes reloads the preview; a rebuild with the same one does not', (
+    tester,
+  ) async {
+    native.protected = false;
+    final first = Future.value(pdf.readAsBytesSync());
+    Widget preview(Future<Uint8List?> bytes, {Color? accent}) =>
+        _app(DocumentPreview(bytes: bytes, fileName: 'a.pdf', accentColor: accent));
+    await tester.pumpWidget(preview(first));
+    await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+    final opened = native.calls.length;
+
+    await tester.pumpWidget(preview(first, accent: Colors.red)); // same document
+    await tester.pump();
+    expect(find.text('PAGE 1 OF 3'), findsOneWidget);
+    expect(find.text('Generating preview...'), findsNothing);
+    expect(native.calls.length, opened);
+
+    await tester.pumpWidget(preview(Future.value(null))); // another one
+    await _pumpUntil(tester, find.text('Preview not available'));
+    expect(find.text('PAGE 1 OF 3'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+  });
+
   group('password', () {
     testWidgets('asks, rejects a wrong password, opens with the right one', (tester) async {
       var done = 0;

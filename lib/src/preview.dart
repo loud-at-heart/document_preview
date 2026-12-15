@@ -258,12 +258,14 @@ class DocumentPreview extends StatefulWidget {
   }) : assert((file == null) != (bytes == null), 'give one of file and bytes');
 
   /// Resolves to the file to preview; null shows "Preview not available".
-  /// Create it once (e.g. in initState), not in build. Not on web: use [bytes].
+  /// Create it once (e.g. in initState), not in build: a different future previews a
+  /// new document from scratch. Not on web: use [bytes].
   final Future<File?>? file;
 
   /// Resolves to the document's content, instead of [file]: how web previews
   /// documents (it has no file paths), and on any platform for documents in memory
-  /// (downloads, pickers, assets). Null shows "Preview not available". Create it once.
+  /// (downloads, pickers, assets). Null shows "Preview not available". Create it once;
+  /// a different future previews a new document from scratch.
   final Future<Uint8List?>? bytes;
 
   /// Name of the [bytes] document, e.g. `report.docx`: its extension tells the type
@@ -331,6 +333,50 @@ class DocumentPreview extends StatefulWidget {
   /// slides, sheets (an RTF is one page). Not called for the text-only fallback or
   /// legacy DOC/PPT on iOS, which have no pages.
   final void Function(int page, int pageCount)? onPageChanged;
+
+  @override
+  State<DocumentPreview> createState() => _DocumentPreviewHost();
+}
+
+/// Starts a fresh preview when the app passes a different [DocumentPreview.file] or
+/// [DocumentPreview.bytes] (e.g. another picked file): nothing of the old document
+/// is kept, and its load can't land in the new one.
+class _DocumentPreviewHost extends State<DocumentPreview> {
+  @override
+  Widget build(BuildContext context) =>
+      _KeyedPreview(widget, key: ObjectKey(widget.file ?? widget.bytes));
+}
+
+/// [DocumentPreview] with the real state, keyed by the document.
+class _KeyedPreview extends DocumentPreview {
+  _KeyedPreview(DocumentPreview preview, {super.key})
+    : super(
+        file: preview.file,
+        bytes: preview.bytes,
+        fileName: preview.fileName,
+        controller: preview.controller,
+        password: preview.password,
+        onLoadingDone: preview.onLoadingDone,
+        accentColor: preview.accentColor,
+        loadingTitle: preview.loadingTitle,
+        loadingMessage: preview.loadingMessage,
+        unavailableTitle: preview.unavailableTitle,
+        unavailableMessage: preview.unavailableMessage,
+        unavailableIcon: preview.unavailableIcon,
+        textOnlyLabel: preview.textOnlyLabel,
+        passwordTitle: preview.passwordTitle,
+        passwordMessage: preview.passwordMessage,
+        passwordHint: preview.passwordHint,
+        passwordIncorrectMessage: preview.passwordIncorrectMessage,
+        passwordSubmitLabel: preview.passwordSubmitLabel,
+        passwordIcon: preview.passwordIcon,
+        wrapSheetText: preview.wrapSheetText,
+        loadingBuilder: preview.loadingBuilder,
+        unavailableBuilder: preview.unavailableBuilder,
+        passwordBuilder: preview.passwordBuilder,
+        pageIndicatorBuilder: preview.pageIndicatorBuilder,
+        onPageChanged: preview.onPageChanged,
+      );
 
   @override
   State<DocumentPreview> createState() => _DocumentPreviewState();
