@@ -56,6 +56,37 @@ class _PreviewScreenState extends State<_PreviewScreen> {
     DocumentType.csv,
   ].extensions.contains(widget.name.split('.').last.toLowerCase());
 
+  /// Asks for a page number and jumps there.
+  Future<void> _askPage() async {
+    final text = TextEditingController();
+    final page = await showDialog<int>(
+      context: context,
+      builder: (context) {
+        void submit() => Navigator.pop(context, int.tryParse(text.text));
+        return AlertDialog(
+          title: const Text('Go to page'),
+          content: TextField(
+            controller: text,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.go,
+            decoration: InputDecoration(hintText: '1 - ${_search.pageCount}'),
+            onSubmitted: (_) => submit(),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
+            TextButton(onPressed: submit, child: const Text('Go')),
+          ],
+        );
+      },
+    );
+    text.dispose();
+    if (page != null) await _search.jumpToPage(page);
+  }
+
   @override
   void dispose() {
     _search.dispose();
@@ -98,8 +129,45 @@ class _PreviewScreenState extends State<_PreviewScreen> {
             ),
         ],
       ),
+      // Page jump and zoom, once the document has pages.
+      bottomNavigationBar: ListenableBuilder(
+        listenable: _search,
+        builder: (context, _) => _search.pageCount == 0
+            ? const SizedBox.shrink()
+            : BottomAppBar(
+                height: 56,
+                child: Row(
+                  children: [
+                    TextButton(
+                      key: const Key('jumpToPage'),
+                      onPressed: _askPage,
+                      child: Text(
+                        'Page ${_search.currentPage} of ${_search.pageCount}',
+                      ),
+                    ),
+                    const Spacer(),
+                    IconButton(
+                      tooltip: 'Zoom out',
+                      icon: const Icon(Icons.zoom_out),
+                      onPressed: _search.zoomOut,
+                    ),
+                    IconButton(
+                      tooltip: 'Fit width',
+                      icon: const Icon(Icons.fit_screen_outlined),
+                      onPressed: _search.resetZoom,
+                    ),
+                    IconButton(
+                      tooltip: 'Zoom in',
+                      icon: const Icon(Icons.zoom_in),
+                      onPressed: _search.zoomIn,
+                    ),
+                  ],
+                ),
+              ),
+      ),
       body: SafeArea(
         top: false, // the app bar already clears the status bar
+        bottom: false, // nor the bottom bar the home indicator
         minimum: const EdgeInsets.all(16),
         child: DocumentPreview(
           key: ValueKey(_wrap),
