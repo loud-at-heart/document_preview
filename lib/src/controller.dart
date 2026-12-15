@@ -1,7 +1,7 @@
 part of 'preview.dart';
 
 /// What a [DocumentPreview] does for its controller; implemented by its state.
-abstract interface class _SearchTarget {
+abstract interface class _PreviewTarget {
   /// Whether the open document can be searched (false while loading, and for legacy
   /// DOC/PPT on iOS, which Apple's viewer draws).
   bool get searchable;
@@ -20,16 +20,29 @@ abstract interface class _SearchTarget {
 
   /// Removes every highlight.
   void clearMatches();
+
+  /// 1-based page shown, and how many there are; 0 when the document has no pages.
+  int get currentPage;
+  int get pageCount;
+
+  /// Scrolls page [page] (1-based, in range) into view.
+  Future<void> jumpToPage(int page, {required bool animate});
+
+  /// Multiplies the zoom by [factor], within 1x to 5x; null goes back to fit.
+  Future<void> zoom(double? factor);
 }
 
-/// Searches the document of a [DocumentPreview]: pass it as
+/// Searches and navigates the document of a [DocumentPreview]: pass it as
 /// [DocumentPreview.controller], then call [search], [next] and [previous]. Listen to it
 /// (or put a [DocumentSearchBar] on screen) for [matchCount] and [currentMatch].
+///
+/// It also follows and drives pages: [currentPage] and [pageCount] (listeners hear
+/// when either changes), [jumpToPage], and [zoomIn], [zoomOut] and [resetZoom].
 ///
 /// Matching is the same for every format: the query is literal text, case-insensitive
 /// unless [caseSensitive]; with [wholeWord] no letter, digit or underscore may touch it.
 class DocumentPreviewController extends ChangeNotifier {
-  _SearchTarget? _target;
+  _PreviewTarget? _target;
   int _generation = 0; // bumps on every search/clear, so stale results are dropped
 
   String _query = '';
@@ -56,6 +69,33 @@ class DocumentPreviewController extends ChangeNotifier {
 
   /// Whether the attached preview has a searchable document open.
   bool get canSearch => _target?.searchable ?? false;
+
+  /// 1-based page under the middle of the preview: the PDF page, DOCX page, slide or
+  /// sheet. 0 while loading and for documents without pages (text-only fallback,
+  /// legacy DOC/PPT on iOS).
+  int get currentPage => _target?.currentPage ?? 0;
+
+  /// Pages (PDF and DOCX pages, slides, sheets) of the open document; 0 when it has
+  /// none. An RTF is one page.
+  int get pageCount => _target?.pageCount ?? 0;
+
+  /// Scrolls to [page] (1-based, clamped to [pageCount]); does nothing without pages.
+  Future<void> jumpToPage(int page, {bool animate = true}) async {
+    final target = _target;
+    if (target == null || target.pageCount == 0) return;
+    await target.jumpToPage(page.clamp(1, target.pageCount), animate: animate);
+  }
+
+  /// Zooms in 1.25x around the middle of the preview, up to 5x.
+  Future<void> zoomIn() async => _target?.zoom(_zoomStep);
+
+  /// Zooms out 1.25x around the middle, down to the fitted width.
+  Future<void> zoomOut() async => _target?.zoom(1 / _zoomStep);
+
+  /// Back to the fitted width.
+  Future<void> resetZoom() async => _target?.zoom(null);
+
+  static const _zoomStep = 1.25;
 
   /// Highlights every match of [query] and shows the first. [caseSensitive] and
   /// [wholeWord] keep their previous values when omitted. An empty [query] clears.
@@ -126,12 +166,12 @@ class DocumentPreviewController extends ChangeNotifier {
   // Called by the preview whose controller this is, while it builds or unmounts:
   // listeners hear about it on the next microtask. A new preview is still loading,
   // so it isn't searchable until it calls _documentChanged.
-  void _attach(_SearchTarget target) {
+  void _attach(_PreviewTarget target) {
     _target = target;
     scheduleMicrotask(_notify);
   }
 
-  void _detach(_SearchTarget target) {
+  void _detach(_PreviewTarget target) {
     if (_target != target) return;
     _target = null;
     _generation++;

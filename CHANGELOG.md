@@ -7,6 +7,11 @@
   `currentDocumentPage` takes optional `pageHeights`.
 * Spreadsheets: a merged cell crossing a 200-row chunk boundary is drawn whole.
 * PDF search on older Android (pdf.js): highlights fit rotated and vertical text.
+* Page navigation: `DocumentPreviewController.currentPage`, `pageCount`,
+  `jumpToPage(page, animate:)`, `zoomIn()`, `zoomOut()` and `resetZoom()`, with listeners
+  told when the page changes; `DocumentPreview.onPageChanged`. Pages are PDF and DOCX
+  pages, slides and sheets; an RTF is one page. The example app's full-screen preview
+  has a page jump and zoom buttons.
 * Spreadsheets (`.xlsx`/`.xlsm`) show cell styles: fills, font colour, bold, italic,
   underline and size, borders, horizontal and vertical alignment, wrapped text, column
   widths and row heights, numbers right-aligned and negatives in red where the format

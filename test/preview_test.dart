@@ -606,6 +606,87 @@ void main() {
       native.laterBatches!.complete();
     });
 
+    testWidgets('controller: page count, jump, notifications, onPageChanged', (tester) async {
+      native
+        ..protected = false
+        ..pageCount = 10
+        ..ratios = (() => List.filled(10, 1.4));
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      final changes = <(int, int)>[];
+      var notified = 0;
+      controller.addListener(() => notified++);
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(pdf),
+            controller: controller,
+            onPageChanged: (page, count) => changes.add((page, count)),
+          ),
+        ),
+      );
+      expect((controller.currentPage, controller.pageCount), (0, 0), reason: 'loading');
+      await _pumpUntil(tester, find.text('PAGE 1 OF 10'));
+      expect((controller.currentPage, controller.pageCount), (1, 10));
+      expect(changes, [(1, 10)]);
+
+      notified = 0;
+      await controller.jumpToPage(6, animate: false);
+      await tester.pump();
+      expect(controller.currentPage, 6);
+      expect(find.text('PAGE 6 OF 10'), findsOneWidget);
+      expect(changes.last, (6, 10));
+      expect(notified, greaterThan(0));
+
+      final animated = controller.jumpToPage(2);
+      await tester.pumpAndSettle();
+      await animated;
+      expect(controller.currentPage, 2);
+
+      await controller.jumpToPage(99, animate: false); // clamped
+      await tester.pump();
+      expect(controller.currentPage, 10);
+      await controller.jumpToPage(-3, animate: false);
+      await tester.pump();
+      expect(controller.currentPage, 1);
+      expect(changes.map((c) => c.$1), containsAllInOrder([1, 6, 2, 10, 1]));
+    });
+
+    testWidgets('controller: zoom in and out within 1x to 5x, reset', (tester) async {
+      native.protected = false;
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(DocumentPreview(file: Future.value(pdf), controller: controller)),
+      );
+      await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
+      double scale() => tester
+          .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+          .transformationController!
+          .value
+          .getMaxScaleOnAxis();
+      await controller.zoomOut();
+      expect(scale(), 1, reason: 'not below fit');
+      await controller.zoomIn();
+      expect(scale(), closeTo(1.25, 1e-9));
+      final matrix = tester
+          .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+          .transformationController!
+          .value;
+      // Zoomed around the middle of the preview: it moves by 0.25 of half its size.
+      final size = tester.getSize(find.byType(DocumentPreview));
+      expect(matrix.getTranslation().x, closeTo(-size.width / 8, 1e-9));
+      expect(matrix.getTranslation().y, closeTo(-size.height / 8, 1e-9));
+      for (var i = 0; i < 20; i++) {
+        await controller.zoomIn();
+      }
+      expect(scale(), closeTo(5, 1e-9), reason: 'capped');
+      await controller.zoomOut();
+      expect(scale(), closeTo(4, 1e-9));
+      await controller.resetZoom();
+      expect(scale(), 1);
+    });
+
     test('currentDocumentPage follows pages of different heights', () {
       // Pages 100, 600, 100 high; 10 gaps and padding. Page 2 spans 120..720.
       int page(double offset) => currentDocumentPage(

@@ -76,6 +76,24 @@ literal text, case-insensitive by default. Long PDFs are searched in batches: th
 grows (shown as "3/12+") until `isSearching` is false. Spreadsheets search every row,
 including those not drawn yet.
 
+### Pages and zoom
+
+```dart
+final controller = DocumentPreviewController(); // the same one searches
+DocumentPreview(
+  file: file,
+  controller: controller,
+  onPageChanged: (page, pageCount) => print('$page / $pageCount'),
+);
+
+controller.currentPage; controller.pageCount; // listen to the controller for changes
+await controller.jumpToPage(5); // or animate: false
+controller.zoomIn(); controller.zoomOut(); controller.resetZoom(); // 1x (fit) to 5x
+```
+
+Pages are PDF pages, DOCX pages (as Word last laid them out), slides and sheets; an RTF is
+one page. The text-only fallback and legacy DOC/PPT on iOS have no pages (`pageCount` 0).
+
 ### Password-protected PDFs
 
 The preview asks for the password, says when it's wrong, and opens the PDF. Pass
