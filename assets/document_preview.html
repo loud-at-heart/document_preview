@@ -930,6 +930,7 @@
   let reportedPage = null;
   function reportPage() {
     const [page, count] = currentPage();
+    debugPage('report ' + page + '/' + count);
     if (reportedPage === `${page}/${count}`) return;
     reportedPage = `${page}/${count}`;
     window.flutter_inappwebview?.callHandler('page', page, count);
@@ -941,7 +942,27 @@
 
   // Scrolls page (1-based) to the top, or to the middle when it is shorter than the
   // screen, so it is the page under the middle.
+  // ponytail: TEMPORARY CI diagnostics for the iOS zoomed jump; remove before merge.
+  const t0 = Date.now();
+  function debugPage(what) {
+    const root = document.scrollingElement;
+    const v = window.visualViewport;
+    const rects = [...pages()].map((el) => {
+      const r = el.getBoundingClientRect();
+      return Math.round(r.top) + '+' + Math.round(r.height);
+    });
+    console.log('PAGEDBG t=' + (Date.now() - t0) + ' ' + what + ' scrollTop=' + root.scrollTop +
+      ' scrollH=' + root.scrollHeight + ' clientH=' + root.clientHeight +
+      (v ? ' vv.pageTop=' + Math.round(v.pageTop) + ' vv.offTop=' + Math.round(v.offsetTop) +
+        ' vv.h=' + Math.round(v.height) + ' vv.scale=' + v.scale.toFixed(2) : ' no vv') +
+      ' pages=' + rects.join(','));
+  }
+  addEventListener('scroll', () => debugPage('scroll'), { passive: true });
+  window.visualViewport?.addEventListener('scroll', () => debugPage('vv-scroll'));
+  window.visualViewport?.addEventListener('resize', () => debugPage('vv-resize'));
+
   async function goToPage(page, smooth) {
+    debugPage('goTo ' + page + ' before smooth=' + smooth);
     const el = pages()[page - 1];
     if (!el) return;
     const options = {
@@ -951,6 +972,7 @@
     // Slides draw as they near the screen: pptx-renderer mounts this one first.
     if (pptxViewer) await pptxViewer.goToSlide(page - 1, options);
     else el.scrollIntoView(options);
+    debugPage('goTo ' + page + ' done ' + JSON.stringify(options));
     if (smooth) return;
     // Zoomed in, iOS WebKit can move the view back as the zoom settles: for a
     // second, put it back if it left the page (unless the user touched it).
@@ -959,6 +981,7 @@
     addEventListener('touchstart', touch, { passive: true });
     for (let i = 0; i < 5 && !touched; i++) {
       await new Promise((resolve) => setTimeout(resolve, 200));
+      debugPage('goTo ' + page + ' check ' + i + ' touched=' + touched);
       if (!touched && currentPage()[0] !== page) el.scrollIntoView(options);
     }
     removeEventListener('touchstart', touch);

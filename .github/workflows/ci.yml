@@ -91,7 +91,8 @@ jobs:
       # (macOS has no `timeout`; perl's alarm does the same.)
       - run: |
           run() { perl -e 'alarm 900; exec @ARGV' flutter test "$1" -d "$UDID"; }
-          for f in integration_test/*_test.dart; do run "$f" || run "$f" || run "$f" || exit 1; done
+          # TEMPORARY: the zoomed PPTX jump, six times, to catch a failing run with logs.
+          fails=0; for i in 1 2 3 4 5 6; do echo "== run $i"; run integration_test/page_navigation_test.dart || fails=$((fails+1)); done; echo "== fails=$fails"; [ $fails = 0 ]
         working-directory: example
 
   # The example on Chrome: every format from bytes (pdf.js, the bundled page in an

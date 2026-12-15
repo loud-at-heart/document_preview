@@ -646,6 +646,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
     if (web != null) {
       final scale = await web.getZoomScale() ?? 1;
       final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
+      logPreview('ZOOMDBG zoom factor=$factor scale=$scale to=$to'); // TEMPORARY
       if ((to - scale).abs() > 0.01) await web.zoomBy(zoomFactor: to / scale);
       return;
     }
