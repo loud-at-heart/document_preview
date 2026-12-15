@@ -153,6 +153,9 @@ the `loadingTitle`, `unavailableTitle`, ... parameters.
   screenshot the rendered page). Links in documents open in a new tab.
 - DOCX/RTF use the fonts on the device. Documents set in Calibri or Cambria may lay out differently.
 - Text fallback keeps paragraphs, bold, headings and bullets only.
+- Page navigation on web: `jumpToPage` and zoom work for DOCX, sheets and slides, but
+  `currentPage` and `pageCount` stay 0 for them; PDFs report pages everywhere.
+- Double tap doesn't zoom DOCX, sheets or slides on macOS; the zoom buttons do.
 
 ## Reporting issues
 

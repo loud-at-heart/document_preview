@@ -145,12 +145,6 @@ void main() {
     expect(changes.first, (1, 2));
 
     // Zoomed in, the slides no longer fit: the jump scrolls to the second.
-    // The macOS web view can't zoom, so both slides stay in view there.
-    if (Platform.isMacOS) {
-      await tester.pumpWidget(const SizedBox());
-      controller.dispose();
-      return;
-    }
     for (var i = 0; i < 4; i++) {
       await tester.runAsync(controller.zoomIn);
     }

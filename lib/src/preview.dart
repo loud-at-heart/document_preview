@@ -23,9 +23,8 @@ const _inkSecondary = Color(0xFF59566C);
 const _doubleTapZoom = 2.5;
 const _maxZoom = 5.0;
 
-/// The macOS WKWebView plugin has no zoomBy/getZoomScale (UnimplementedError).
-// ponytail: zoom buttons do nothing for web-rendered documents on macOS; a CSS
-// zoom in the page would cover it if that matters.
+/// The macOS WKWebView plugin has no zoomBy/getZoomScale (UnimplementedError), so
+/// double tap doesn't zoom there; the zoom buttons zoom in the page instead.
 bool get _webViewZooms => defaultTargetPlatform != TargetPlatform.macOS;
 
 /// First-page thumbnail of a document (PDF natively, pdf.js on web; DOCX, RTF, XLSX,
@@ -259,12 +258,14 @@ class DocumentPreview extends StatefulWidget {
   }) : assert((file == null) != (bytes == null), 'give one of file and bytes');
 
   /// Resolves to the file to preview; null shows "Preview not available".
-  /// Create it once (e.g. in initState), not in build. Not on web: use [bytes].
+  /// Create it once (e.g. in initState), not in build: a different future previews a
+  /// new document from scratch. Not on web: use [bytes].
   final Future<File?>? file;
 
   /// Resolves to the document's content, instead of [file]: how web previews
   /// documents (it has no file paths), and on any platform for documents in memory
-  /// (downloads, pickers, assets). Null shows "Preview not available". Create it once.
+  /// (downloads, pickers, assets). Null shows "Preview not available". Create it once;
+  /// a different future previews a new document from scratch.
   final Future<Uint8List?>? bytes;
 
   /// Name of the [bytes] document, e.g. `report.docx`: its extension tells the type
@@ -332,6 +333,50 @@ class DocumentPreview extends StatefulWidget {
   /// slides, sheets (an RTF is one page). Not called for the text-only fallback or
   /// legacy DOC/PPT on iOS, which have no pages.
   final void Function(int page, int pageCount)? onPageChanged;
+
+  @override
+  State<DocumentPreview> createState() => _DocumentPreviewHost();
+}
+
+/// Starts a fresh preview when the app passes a different [DocumentPreview.file] or
+/// [DocumentPreview.bytes] (e.g. another picked file): nothing of the old document
+/// is kept, and its load can't land in the new one.
+class _DocumentPreviewHost extends State<DocumentPreview> {
+  @override
+  Widget build(BuildContext context) =>
+      _KeyedPreview(widget, key: ObjectKey(widget.file ?? widget.bytes));
+}
+
+/// [DocumentPreview] with the real state, keyed by the document.
+class _KeyedPreview extends DocumentPreview {
+  _KeyedPreview(DocumentPreview preview, {super.key})
+    : super(
+        file: preview.file,
+        bytes: preview.bytes,
+        fileName: preview.fileName,
+        controller: preview.controller,
+        password: preview.password,
+        onLoadingDone: preview.onLoadingDone,
+        accentColor: preview.accentColor,
+        loadingTitle: preview.loadingTitle,
+        loadingMessage: preview.loadingMessage,
+        unavailableTitle: preview.unavailableTitle,
+        unavailableMessage: preview.unavailableMessage,
+        unavailableIcon: preview.unavailableIcon,
+        textOnlyLabel: preview.textOnlyLabel,
+        passwordTitle: preview.passwordTitle,
+        passwordMessage: preview.passwordMessage,
+        passwordHint: preview.passwordHint,
+        passwordIncorrectMessage: preview.passwordIncorrectMessage,
+        passwordSubmitLabel: preview.passwordSubmitLabel,
+        passwordIcon: preview.passwordIcon,
+        wrapSheetText: preview.wrapSheetText,
+        loadingBuilder: preview.loadingBuilder,
+        unavailableBuilder: preview.unavailableBuilder,
+        passwordBuilder: preview.passwordBuilder,
+        pageIndicatorBuilder: preview.pageIndicatorBuilder,
+        onPageChanged: preview.onPageChanged,
+      );
 
   @override
   State<DocumentPreview> createState() => _DocumentPreviewState();
@@ -642,11 +687,10 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
 
   @override
   Future<void> zoom(double? factor) async {
-    final web = _isWebDocument && _webViewZooms ? _webController : null;
-    if (web != null) {
-      final scale = await web.getZoomScale() ?? 1;
-      final to = factor == null ? 1.0 : (scale * factor).clamp(1.0, _maxZoom);
-      if ((to - scale).abs() > 0.01) await web.zoomBy(zoomFactor: to / scale);
+    // CSS zoom in the page (see zoomBy there): a WebView zoomed from code on iOS
+    // loses track of what's on screen, and macOS and web can't zoom it at all.
+    if (_isWebDocument) {
+      await _callPage('zoomBy(factor);', {'factor': factor});
       return;
     }
     if (!mounted || (_pdfSource == null && _paragraphs.isEmpty)) return;

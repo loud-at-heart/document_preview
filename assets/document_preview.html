@@ -920,6 +920,15 @@
     if (root.scrollHeight <= height + 1) return [Math.min(1, all.length), all.length];
     if (top + height >= root.scrollHeight - 1) return [all.length, all.length];
     const middle = (view?.offsetTop ?? 0) + height / 2;
+    // The page under the middle of the screen, by hit test: older WebViews give
+    // unscaled rects for elements inside a CSS zoom (the zoom buttons), hits are right.
+    const x = (view?.offsetLeft ?? 0) + (view?.width ?? root.clientWidth) / 2;
+    const list = [...all];
+    for (const dy of [0, -24, 24, -72, 72]) { // a probe can land in the gap between pages
+      const hit = document.elementFromPoint?.(x, middle + dy);
+      const i = hit ? list.findIndex((el) => el.contains(hit)) : -1;
+      if (i >= 0) return [i + 1, all.length];
+    }
     let page = 1;
     all.forEach((el, i) => { if (el.getBoundingClientRect().top <= middle) page = i + 1; });
     return [page, all.length];
@@ -955,13 +964,34 @@
 
   // Pages keep their print width (~800px); scale them down to the phone. Re-runs on
   // size changes in case the WebView is still 0px wide when the render finishes.
+  // The zoom buttons (DocumentPreviewController.zoomIn...) zoom the content with CSS
+  // on top of this: a WebView zoomed from code on iOS loses track of what's on
+  // screen (it can't scroll and reports the wrong page), and macOS/web can't.
+  let fit = 1;
+  let userZoom = 1;
   function fitToWidth() {
     const page = document.querySelector('section.docx, #rtf-page');
     const width = fitWidth || document.documentElement.clientWidth;
-    if (!page || width <= 0 || page.offsetWidth <= 0) return;
-    document.getElementById('container').style.zoom = Math.min(1, (width - 32) / page.offsetWidth);
+    if (page && width > 0 && page.offsetWidth > 0) {
+      fit = Math.min(1, (width - 32) / page.offsetWidth);
+    }
+    document.getElementById('container').style.zoom = fit * userZoom;
   }
   new ResizeObserver(fitToWidth).observe(document.documentElement);
+
+  // factor null resets. Keeps the point in the middle of the screen where it is.
+  function zoomBy(factor) {
+    const root = document.scrollingElement;
+    const before = userZoom;
+    userZoom = factor == null ? 1 : Math.min(5, Math.max(1, userZoom * factor));
+    if (userZoom === before) return;
+    const x = (root.scrollLeft + root.clientWidth / 2) / before;
+    const y = (root.scrollTop + root.clientHeight / 2) / before;
+    fitToWidth();
+    root.scrollLeft = x * userZoom - root.clientWidth / 2;
+    root.scrollTop = y * userZoom - root.clientHeight / 2;
+    reportPage();
+  }
 
   // Double tap -> Flutter zooms the WebView natively (see _webDoubleTap).
   // Only touches that didn't move count: quick successive swipes aren't double taps.

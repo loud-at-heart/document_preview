@@ -1,4 +1,4 @@
-## Unreleased
+## 0.4.0
 * Web and macOS. Web: the bundled page runs in an iframe (no WebView), PDFs through
   pdf.js (password prompt and search included), legacy DOC/PPT as text. macOS: the iOS
   PDFKit code (now one `darwin/` source for both), WKWebView, Quick Look thumbnails for
@@ -7,6 +7,8 @@
   documents from memory, on every platform (the only input on web). `file:` and `load:`
   are unchanged, but now optional: give one of the two.
 
+* A preview given a different `file` or `bytes` (another picked file) now shows the new
+  document; it kept showing the first one.
 * PDFs stay open between page batches on Android and iOS instead of being reopened
   for every batch, and are closed with the preview.
 * PDFs mixing page sizes: pages not drawn yet are laid out at their own size, so
