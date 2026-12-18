@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:document_preview/document_preview.dart';
 // ignore: implementation_imports
 import 'package:document_preview/src/pdf_source.dart' show PdfSource;
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -39,6 +40,15 @@ Future<File> _pdf(String name, List<(int, int)> sizes) async {
     '${(await getTemporaryDirectory()).path}/$name',
   ).create(recursive: true);
   return file.writeAsBytes(latin1.encode(pdf.toString()));
+}
+
+/// A file from test/fixtures (bundled through example/assets/fixtures).
+Future<File> _fixture(String name) async {
+  final data = await rootBundle.load('assets/fixtures/$name');
+  final file = await File(
+    '${(await getTemporaryDirectory()).path}/$name',
+  ).create(recursive: true);
+  return file.writeAsBytes(data.buffer.asUint8List());
 }
 
 Future<void> _waitFor(WidgetTester tester, bool Function() done) async {
@@ -104,6 +114,30 @@ void main() {
           expect(await source.render(0, 1, 100), isNull, reason: 'closed');
         },
       );
+
+      for (final (name, count) in [
+        ('short_2pages.pdf', 2),
+        ('pages1619_small.pdf', 1619),
+      ]) {
+        testWidgets('$name reports $count pages', (_) async {
+          final file = await _fixture(name);
+          final first = await DocumentRenderer.renderPdf(
+            file,
+            width: 100,
+            maxPages: 1,
+          );
+          expect(first!.pageCount, count);
+          // The last page renders too, not just the first batch.
+          final last = await DocumentRenderer.renderPdf(
+            file,
+            width: 100,
+            firstPage: count - 1,
+            maxPages: 1,
+          );
+          expect(last!.pages, hasLength(1));
+          expect(last.pageCount, count);
+        });
+      }
 
       testWidgets('the page badge follows mixed-size pages to the end', (
         tester,
