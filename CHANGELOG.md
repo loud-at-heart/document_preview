@@ -1,3 +1,9 @@
+## 0.4.1
+* Text-only previews (legacy DOC/PPT off iOS, and documents a renderer failed on) lay
+  out only the paragraphs on screen, so a document of hundreds of pages opens without
+  freezing the UI. Their scrollbar thumb can now be dragged, like the PDF one, and
+  search still scrolls to matches far down the document.
+
 ## 0.4.0
 * Web and macOS. Web: the bundled page runs in an iframe (no WebView), PDFs through
   pdf.js (password prompt and search included), legacy DOC/PPT as text. macOS: the iOS

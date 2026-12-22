@@ -804,9 +804,18 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
     }
     setState(() => _currentMatch = index);
     if (_paragraphs.isNotEmpty && index < _textMatches.length) {
-      final key = _paragraphKeys[_textMatches[index].$1];
-      final target = key.currentContext;
-      if (target != null) {
+      final paragraph = _textMatches[index].$1;
+      // The list is lazy, so a far paragraph isn't built: jump near it first. The
+      // list's extent is an estimate that sharpens as it builds, hence a few tries.
+      for (var i = 0; i < 4 && _paragraphKeys[paragraph].currentContext == null; i++) {
+        if (!_scrollController.hasClients) return;
+        final position = _scrollController.position;
+        _scrollController.jumpTo(position.maxScrollExtent * paragraph / _paragraphs.length);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!mounted) return;
+      }
+      final target = _paragraphKeys[paragraph].currentContext;
+      if (target != null && target.mounted) {
         await Scrollable.ensureVisible(
           target,
           alignment: 0.4,
@@ -1079,69 +1088,96 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
   }
 
   /// DOCX/RTF text on a single white page card, styled like the rendered PDF pages.
+  /// Built lazily: a 500-page DOC is millions of characters, and laying it all out
+  /// at once froze the UI for seconds.
   Widget _buildTextPage(DocumentPreviewTheme theme) {
     const base = TextStyle(color: _ink, fontSize: 12, height: 1.4);
     final matchesByParagraph = <int, List<(int, int, int)>>{}; // paragraph -> (index, start, end)
     for (final (index, (paragraph, start, end)) in _textMatches.indexed) {
       matchesByParagraph.putIfAbsent(paragraph, () => []).add((index, start, end));
     }
-    return Scrollbar(
-      child: _Zoomable(
+    Widget paragraph(int i) {
+      final p = _paragraphs[i];
+      return Padding(
+        key: _paragraphKeys[i],
+        padding: EdgeInsets.only(top: p.heading ? 10 : 2, bottom: 2),
+        child: Text.rich(
+          TextSpan(
+            style: p.heading ? base.copyWith(fontSize: 14, fontWeight: FontWeight.bold) : base,
+            children: [
+              if (p.bullet) const TextSpan(text: '•  '),
+              ...highlightedRuns(
+                p.runs,
+                matchesByParagraph[i] ?? const [],
+                current: _currentMatch,
+                highlight: theme.highlightColor!,
+                currentHighlight: theme.currentHighlightColor!,
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return _scrollbar(
+      theme,
+      _Zoomable(
         _zoom,
-        SingleChildScrollView(
-          padding: _pagePadding.copyWith(left: 16, right: 16),
-          child: Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(theme.pageBorderRadius!),
-              boxShadow: theme.pageShadow,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Text(
-                    widget.textOnlyLabel,
-                    style: base.copyWith(
-                      color: _inkSecondary,
-                      fontSize: 11,
-                      fontStyle: FontStyle.italic,
-                    ),
+        CustomScrollView(
+          controller: _scrollController,
+          slivers: [
+            SliverPadding(
+              padding: _pagePadding.copyWith(left: 16, right: 16),
+              sliver: DecoratedSliver(
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(theme.pageBorderRadius!),
+                  boxShadow: theme.pageShadow,
+                ),
+                sliver: SliverPadding(
+                  padding: const EdgeInsets.all(20),
+                  sliver: SliverList.builder(
+                    itemCount: _paragraphs.length + 1,
+                    itemBuilder: (_, i) => i > 0
+                        ? paragraph(i - 1)
+                        : Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              widget.textOnlyLabel,
+                              style: base.copyWith(
+                                color: _inkSecondary,
+                                fontSize: 11,
+                                fontStyle: FontStyle.italic,
+                              ),
+                            ),
+                          ),
                   ),
                 ),
-                for (final (i, p) in _paragraphs.indexed)
-                  Padding(
-                    key: _paragraphKeys[i],
-                    padding: EdgeInsets.only(top: p.heading ? 10 : 2, bottom: 2),
-                    child: Text.rich(
-                      TextSpan(
-                        style: p.heading
-                            ? base.copyWith(fontSize: 14, fontWeight: FontWeight.bold)
-                            : base,
-                        children: [
-                          if (p.bullet) const TextSpan(text: '•  '),
-                          ...highlightedRuns(
-                            p.runs,
-                            matchesByParagraph[i] ?? const [],
-                            current: _currentMatch,
-                            highlight: theme.highlightColor!,
-                            currentHighlight: theme.currentHighlightColor!,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildPages(DocumentPreviewTheme theme) {
+  Widget _buildPages(DocumentPreviewTheme theme) => _scrollbar(
+    theme,
+    _Zoomable(
+      _zoom,
+      ListView.separated(
+        controller: _scrollController,
+        padding: _pagePadding,
+        itemCount: _pageCount,
+        separatorBuilder: (_, _) => const SizedBox(height: _pageGap),
+        itemBuilder: (_, index) => _buildPage(index, theme),
+      ),
+    ),
+  );
+
+  /// Draggable thumb for the PDF pages and the text page (only one is ever shown, so
+  /// they share [_scrollController]).
+  Widget _scrollbar(DocumentPreviewTheme theme, Widget child) {
     return RawScrollbar(
       controller: _scrollController,
       thumbVisibility: true,
@@ -1152,16 +1188,7 @@ class _DocumentPreviewState extends State<DocumentPreview> implements _PreviewTa
       trackColor: theme.scrollbarTrackColor,
       trackBorderColor: Colors.transparent,
       padding: const EdgeInsets.fromLTRB(0, 10, 4, 10),
-      child: _Zoomable(
-        _zoom,
-        ListView.separated(
-          controller: _scrollController,
-          padding: _pagePadding,
-          itemCount: _pageCount,
-          separatorBuilder: (_, _) => const SizedBox(height: _pageGap),
-          itemBuilder: (_, index) => _buildPage(index, theme),
-        ),
-      ),
+      child: child,
     );
   }
 
