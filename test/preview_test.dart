@@ -115,12 +115,11 @@ void main() {
   ) async {
     native.protected = false;
     await tester.pumpWidget(
-      _app(
-        DocumentPreview(bytes: Future.value(pdf.readAsBytesSync()), fileName: 'report.pdf'),
-      ),
+      _app(DocumentPreview(bytes: Future.value(pdf.readAsBytesSync()), fileName: 'report.pdf')),
     );
     await _pumpUntil(tester, find.text('PAGE 1 OF 3'));
-    final path = native.calls.firstWhere((c) => c.method == 'renderPdf').arguments['path'] as String;
+    final path =
+        native.calls.firstWhere((c) => c.method == 'renderPdf').arguments['path'] as String;
     expect(path, endsWith('/report.pdf'));
     expect(File(path).existsSync(), isTrue);
     await tester.pumpWidget(const SizedBox());
@@ -582,6 +581,49 @@ void main() {
       await controller.next();
       await tester.pumpAndSettle();
       expect(controller.currentMatch, 1);
+    });
+
+    testWidgets('text-only page is lazy; far matches scroll into view; thumb draggable', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(300, 160);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final controller = DocumentPreviewController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          DocumentPreview(
+            file: Future.value(File('example/assets/sample.ppt')),
+            controller: controller,
+          ),
+        ),
+      );
+      await _pumpUntil(tester, find.textContaining('Text-only preview'));
+      // Only what's on screen is laid out, and the thumb has a controller to drag with.
+      expect(find.byType(CustomScrollView), findsOneWidget);
+      expect(tester.widget<RawScrollbar>(find.byType(RawScrollbar)).controller, isNotNull);
+      await tester.runAsync(() => controller.search('page'));
+      await tester.pump();
+      final last = controller.matchCount - 1;
+      final shown = tester.runAsync(() => controller.previous()); // wraps to the last match
+      await tester.pumpAndSettle();
+      await shown;
+      expect(controller.currentMatch, last);
+      final theme = DocumentPreviewTheme.of(tester.element(find.byType(DocumentPreview)));
+      final current = find.byWidgetPredicate((w) {
+        var found = false;
+        if (w is RichText) {
+          w.text.visitChildren((span) {
+            found |= span is TextSpan && span.style?.backgroundColor == theme.currentHighlightColor;
+            return !found;
+          });
+        }
+        return found;
+      });
+      expect(current, findsOneWidget);
+      final view = tester.getRect(find.byType(CustomScrollView));
+      expect(view.overlaps(tester.getRect(current)), isTrue);
     });
 
     testWidgets('a second preview with the same controller takes it over; dispose detaches', (
